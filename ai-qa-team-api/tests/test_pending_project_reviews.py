@@ -66,6 +66,24 @@ class PendingReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['unavailable_types'],['Test Cases'])
         self.assertNotIn('private database detail',str(result))
 
+    async def test_case_source_review_is_distinct_from_saved_approval(self):
+        reason = 'Analyze and review the current story against approved knowledge before generation.'
+
+        async def case(project, identity):
+            return {'review_required': True, 'context_ready': False, 'context_error': reason,
+                    'active_version_id': 'approved' if identity == 'TC2' else None}
+
+        with patch.object(TestDesignReview, 'state', new=AsyncMock(side_effect=case)):
+            result = await self.service.listing('P1')
+
+        self.assertEqual(result['unavailable_types'], [])
+        rows = {row['id']: row for row in result['items'] if row['type'] == 'Test Case'}
+        self.assertEqual({identity: row['status'] for identity, row in rows.items()},
+                         {'TC1': 'Source review needed', 'TC2': 'Source review needed'})
+        self.assertEqual(rows['TC1']['detail'], reason)
+        self.assertEqual(rows['TC2']['detail'], 'An approved version is on file. ' + reason)
+        self.assertEqual(rows['TC2']['href'], '/projects/P1/testcases?review=TC2')
+
     async def test_pagination_and_flag_gates(self):
         first=await self.service.listing('P1',0,1)
         self.assertTrue(first['has_more'])

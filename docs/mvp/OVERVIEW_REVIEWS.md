@@ -11,6 +11,9 @@ receipt-resolved saved versions, and submitted/pending story knowledge changes.
 Discarded training and approved knowledge history are excluded. Historical orphan
 drafts outside active UI training/change reviews are not promoted into new work.
 Blocked/stale items remain visible with their reason and original review link.
+Test cases with source prerequisites show **Source review needed**. When a saved
+approval exists, the row says so and displays the source issue. The Test Cases
+catalog continues to show the saved design status and latest manual result.
 
 Pending with lists eligible real users, not an invented personal assignment.
 Story and knowledge use project ADMINs; scenarios use the creator under existing

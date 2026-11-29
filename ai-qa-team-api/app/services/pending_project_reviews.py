@@ -84,8 +84,15 @@ class PendingProjectReviews:
             async def present(item):
                 state = await TestDesignReview(self.db).state(project, item["testcase_id"])
                 if state["review_required"] or item.get("requirements_review_required"):
-                    add("Test Case", item["testcase_id"], item["title"], "Blocked" if not state["context_ready"] else "Needs review" if state["active_version_id"] else "In review",
-                        root + "/testcases?review=" + quote(item["testcase_id"], safe=""), state["context_error"] or "")
+                    status = "Needs review" if state["active_version_id"] else "In review"
+                    detail = ""
+                    if not state["context_ready"]:
+                        status = "Source review needed"
+                        detail = state["context_error"] or "Review the source before approving a test design."
+                        if state["active_version_id"]:
+                            detail = "An approved version is on file. " + detail
+                    add("Test Case", item["testcase_id"], item["title"], status,
+                        root + "/testcases?review=" + quote(item["testcase_id"], safe=""), detail)
             await hydrate(present,values)
 
         async def training():
