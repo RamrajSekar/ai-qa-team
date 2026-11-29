@@ -62,38 +62,28 @@ class PendingProjectReviews:
 
         async def scenarios():
             values = await source("scenarios", "scenario_id")
-            async def present(item):
-                pending = not item.get("approved") or item.get("requirements_review_required")
-                detail = ""
-                if item.get("approved") and (item.get("requirements_context_id") or item.get("knowledge_version_id")):
-                    try:
-                        context=await self.knowledge.generation_context(project, item["story_id"], item.get("requirements_context_id"))
-                        if (item.get("knowledge_version_id")!=context["knowledge"]["version_id"] or item.get("story_analysis_id")!=context["analysis"]["analysis_id"] or item.get("requirements_context_digest")!=context.get("requirements_context_digest")):
-                            pending=True;detail="Approved source context changed."
-                    except HTTPException as failure:
-                        if failure.status_code not in (404, 409): raise
-                        pending = True
-                        detail = str(failure.detail)
-                if pending:
-                    add("Scenario", item["scenario_id"], item["title"], "Needs review" if item.get("approved") else "In review",
-                        root + "/scenarios?review=" + quote(item["scenario_id"], safe=""), detail,owner=item.get("created_by"))
-            await hydrate(present,values)
+            for item in values:
+                requirements_review = item.get("requirements_review_required")
+                if item.get("approved") and not requirements_review:
+                    continue
+                add("Scenario", item["scenario_id"], item["title"], "Needs review" if requirements_review else "In review",
+                    root + "/scenarios?review=" + quote(item["scenario_id"], safe=""),
+                    "Review recorded requirements changes." if requirements_review else "", owner=item.get("created_by"))
 
         async def cases():
             values = await source("testcases", "testcase_id")
-            async def present(item):
-                state = await TestDesignReview(self.db).state(project, item["testcase_id"])
-                if state["review_required"] or item.get("requirements_review_required"):
-                    status = "Needs review" if state["active_version_id"] else "In review"
-                    detail = ""
-                    if not state["context_ready"]:
-                        status = "Source review needed"
-                        detail = state["context_error"] or "Review the source before approving a test design."
-                        if state["active_version_id"]:
-                            detail = "An approved version is on file. " + detail
-                    add("Test Case", item["testcase_id"], item["title"], status,
-                        root + "/testcases?review=" + quote(item["testcase_id"], safe=""), detail)
-            await hydrate(present,values)
+            if not values:
+                return
+            TestDesignReview.gate()
+            summaries = await TestDesignReview(self.db).saved_approval_summaries(project, [item["testcase_id"] for item in values])
+            for item in values:
+                identity = item["testcase_id"]
+                requirements_review = item.get("requirements_review_required")
+                if summaries.get(identity, {}).get("design_status") == "approved" and not requirements_review:
+                    continue
+                add("Test Case", identity, item["title"], "Needs review" if requirements_review else "In review",
+                    root + "/testcases?review=" + quote(identity, safe=""),
+                    "Review recorded requirements changes." if requirements_review else "")
 
         async def training():
             values = await source("knowledge_training_reviews", "review_id")
