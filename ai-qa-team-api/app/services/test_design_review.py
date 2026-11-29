@@ -36,6 +36,25 @@ class TestDesignReview:
         self.gate()
         return await self.db["test_design_documents"].find_one(self.scope(project, testcase))
 
+    async def saved_approval_summaries(self, project, case_ids):
+        if not case_ids:
+            return {}
+        document_ids = [self.scope(project, case)["_id"] for case in case_ids]
+        documents = await self.db["test_design_documents"].find(
+            {"_id": {"$in": document_ids}, "project_id": project, "testcase_id": {"$in": case_ids}},
+            {"testcase_id": 1, "active_version_id": 1, "versions.status": 1, "versions.parent_version_id": 1},
+        ).to_list(len(case_ids))
+        summaries = {}
+        for document in documents:
+            active = document.get("active_version_id")
+            pending = any(version.get("status") == "draft" and version.get("parent_version_id") == active
+                          for version in document.get("versions", []))
+            summaries[document["testcase_id"]] = {
+                "approved_version_id": active,
+                "design_status": "in_review" if pending else "approved" if active else "draft",
+            }
+        return summaries
+
     async def context(self, project, testcase):
         case = await self.db["testcases"].find_one({"project_id": project, "testcase_id": testcase})
         if not case:

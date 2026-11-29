@@ -5,12 +5,17 @@ Review links open existing item review/approval flows. No inline/bulk approval,
 analysis, generation, extraction or execution is triggered by viewing the table.
 After approval, returning to Overview or Refresh reviews reloads canonical state.
 
-The queue uses story approval summaries (including manual receipts), scenario
-approval/context validity, TestDesignReview state, active training reviews with
-receipt-resolved saved versions, and submitted/pending story knowledge changes.
+The queue uses story approval summaries (including manual receipts), saved scenario
+and test-case approval status, active training reviews with receipt-resolved saved
+versions, and submitted/pending story knowledge changes.
 Discarded training and approved knowledge history are excluded. Historical orphan
 drafts outside active UI training/change reviews are not promoted into new work.
-Blocked/stale items remain visible with their reason and original review link.
+
+Unapproved scenarios and cases, current test-case successor drafts, and records
+explicitly flagged for requirements review are pending. A missing or stale knowledge
+comparison alone does not put an approved scenario or case back in the queue.
+Source checks still apply when reviewing a design, generating from it, or admitting
+it to a new execution through the corresponding workflow.
 
 Pending with lists eligible real users, not an invented personal assignment.
 Story and knowledge use project ADMINs; scenarios use the creator under existing
@@ -32,9 +37,11 @@ page is loaded through its existing authorized read endpoint and its project is
 checked again before opening. Navigation does not approve any item.
 
 
-Verification: five isolated backend checks cover all item types, canonical manual
+Verification: isolated backend checks cover all item types, canonical manual
 approval removal, same-account reviewer names/role policy, read-only behavior,
-feature gates, pagination, partial failures and authorized private responses.
+feature gates, pagination, partial failures and authorized private responses. Queue
+regressions cover approved cases with missing comparisons, reviewable successors,
+historical drafts, and recorded requirements changes.
 Browser catalog/navigation regressions and queue review/refresh checks passed;
 off-page review links verify the returned project before opening an item.
 TypeScript/scoped ESLint and whitespace checks passed. No live Mongo load,

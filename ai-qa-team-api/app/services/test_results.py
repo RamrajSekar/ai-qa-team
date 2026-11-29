@@ -53,13 +53,10 @@ class TestResults:
                     {"$sort": {"recorded_at": -1, "_id": -1}},
                     {"$group": {"_id": {"case": "$testcase_id", "mode": "$mode"}, "latest": {"$first": "$$ROOT"}}}]
         rows = await self.db["test_results"].aggregate(pipeline).to_list(100)
-        documents = await self.db["test_design_documents"].find({"project_id": project, "testcase_id": {"$in": case_ids}}, {"testcase_id": 1, "active_version_id": 1, "versions.version_id": 1, "versions.status": 1, "versions.parent_version_id": 1}).to_list(50)
+        summaries = await TestDesignReview(self.db).saved_approval_summaries(project, case_ids)
         result = {case: {"manual": None, "automated": None, "approved_version_id": None, "design_status": None} for case in case_ids}
-        for document in documents:
-            active = document.get("active_version_id")
-            result[document["testcase_id"]]["approved_version_id"] = active
-            pending = any(version.get("status") == "draft" and version.get("parent_version_id") == active for version in document.get("versions", []))
-            result[document["testcase_id"]]["design_status"] = "in_review" if pending else "approved" if active else "draft"
+        for case, summary in summaries.items():
+            result[case].update(summary)
         for row in rows:
             record = row["latest"]
             if record["mode"] in ("manual", "automated"):

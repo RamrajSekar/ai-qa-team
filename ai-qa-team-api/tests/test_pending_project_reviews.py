@@ -10,21 +10,22 @@ from app.config import settings,FeatureFlags
 from app.services.pending_project_reviews import PendingProjectReviews
 from app.services.product_knowledge import ProductKnowledge
 from app.services.test_design_review import TestDesignReview
-from app.services.approved_visual_run import digest
 
 class PageCursor(fixtures.Cursor):
     def skip(self,count):self.docs=self.docs[count:];return self
     def limit(self,count):self.docs=self.docs[:count];return self
 
 class PageCollection(MongoCollection):
-    def find(self,query,projection=None):
-        return PageCursor(super().find(query,projection).docs)
+    def find(self, query, projection=None):
+        if projection:
+            projection = {field.split('.', 1)[0]: include for field, include in projection.items()}
+        return PageCursor(super().find(query, projection).docs)
 
 REAL_SUMMARIES=ProductKnowledge.analysis_summaries
 
 class PendingReviewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.db={name:PageCollection() for name in ['projects','project_memberships','users','stories','scenarios','testcases','knowledge_training_reviews','product_knowledge_versions','requirement_contexts']}
+        self.db={name:PageCollection() for name in ['projects','project_memberships','users','stories','scenarios','testcases','test_design_documents','knowledge_training_reviews','product_knowledge_versions','requirement_contexts']}
         self.db['projects'].docs=[{'project_id':'P1','account_id':'ACC1'}]
         for email,name,role,account in [('alice@example.test','Alice','ADMIN','ACC1'),('carol@example.test','Carol','TESTER','ACC1'),('bob@example.test','Bob','ADMIN','ACC2')]:
             self.db['project_memberships'].docs.append({'project_id':'P1','status':'ACTIVE','email':email,'role':role})
@@ -32,13 +33,17 @@ class PendingReviewTests(unittest.IsolatedAsyncioTestCase):
         self.db['stories'].docs=[{'project_id':'P1','story_id':'S1','title':'Pending story'},{'project_id':'P1','story_id':'S2','title':'Approved story'},{'project_id':'P2','story_id':'FOREIGN','title':'Private'}]
         self.db['scenarios'].docs=[{'project_id':'P1','scenario_id':'SC1','title':'Pending coverage','approved':False,'created_by':'carol@example.test'},{'project_id':'P1','scenario_id':'SC2','title':'Approved coverage','approved':True}]
         self.db['testcases'].docs=[{'project_id':'P1','testcase_id':'TC1','title':'Pending case'},{'project_id':'P1','testcase_id':'TC2','title':'Approved case'}]
+        self.db['test_design_documents'].docs = [
+            {**TestDesignReview.scope(project, identity), 'active_version_id': 'V1',
+             'versions': [{'version_id': 'V1', 'status': 'approved', 'context_digest': 'saved-context'}]}
+            for project, identity in [('P1', 'TC2'), ('P2', 'TC1')]
+        ]
         self.db['knowledge_training_reviews'].docs=[{'project_id':'P1','review_id':'R1','draft_version_id':'V1','title':'Pending knowledge','state':'reviewing','extraction_state':'completed'},{'project_id':'P1','review_id':'R2','draft_version_id':'V2','title':'Discarded','state':'rejected','extraction_state':'completed'},{'project_id':'P1','review_id':'R3','draft_version_id':'V3','title':'Approved knowledge','state':'saved','extraction_state':'completed'}]
         self.db['product_knowledge_versions'].docs=[{'_id':'V3','version_id':'V3','project_id':'P1','status':'approved'}]
         flags=patch.object(settings,'features',FeatureFlags(product_knowledge=True,story_analysis=True,story_management=True,scenario_generation=True,test_generation=True));flags.start();self.addCleanup(flags.stop)
         async def summaries(project,ids):return {i:{'story_approval':{'state':'approved' if i=='S2' else 'in_review'},'state':'reviewed' if i=='S2' else 'needs_review'} for i in ids}
-        async def case(project,identity):return {'review_required':identity=='TC1','context_ready':True,'context_error':None,'active_version_id':None if identity=='TC1' else 'approved'}
-        for target,name,value in [(ProductKnowledge,'analysis_summaries',AsyncMock(side_effect=summaries)),(TestDesignReview,'state',AsyncMock(side_effect=case))]:
-            patcher=patch.object(target,name,value);patcher.start();self.addCleanup(patcher.stop)
+        patcher=patch.object(ProductKnowledge,'analysis_summaries',AsyncMock(side_effect=summaries))
+        patcher.start();self.addCleanup(patcher.stop)
         self.service=PendingProjectReviews(self.db)
 
     async def test_all_types_and_real_eligible_reviewer_names_without_writes(self):
@@ -59,12 +64,47 @@ class PendingReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_refresh_removes_approved_items_and_type_failure_preserves_other_rows(self):
         self.db['scenarios'].docs[0]['approved']=True
-        with patch.object(TestDesignReview,'state',new=AsyncMock(side_effect=RuntimeError('private database detail'))):
+        with patch.object(TestDesignReview,'saved_approval_summaries',new=AsyncMock(side_effect=RuntimeError('private database detail'))):
             result=await self.service.listing('P1')
         self.assertNotIn('SC1',[r['id'] for r in result['items']])
         self.assertIn('S1',[r['id'] for r in result['items']])
         self.assertEqual(result['unavailable_types'],['Test Cases'])
         self.assertNotIn('private database detail',str(result))
+
+    async def test_approved_case_and_scenario_stay_out_of_queue_when_comparison_is_unavailable(self):
+        self.db['testcases'].docs[1]['scenario_id'] = 'SC2'
+        self.db['scenarios'].docs[1].update(story_id='S2', knowledge_version_id='old-knowledge')
+        self.db['stories'].docs[1]['acceptance_criteria'] = 'The login page opens.'
+        self.db['story_analyses'] = PageCollection()
+        reason = 'Analyze and review the current story against approved knowledge before generation.'
+        state = await TestDesignReview(self.db).state('P1', 'TC2')
+        self.assertEqual(state['active_version_id'], 'V1')
+        self.assertEqual(state['context_error'], reason)
+        with patch.object(ProductKnowledge, 'generation_context', new=AsyncMock(side_effect=HTTPException(409, reason))) as comparison:
+            result = await self.service.listing('P1')
+            comparison.assert_not_awaited()
+        self.assertEqual(result['unavailable_types'], [])
+        self.assertEqual({row['id'] for row in result['items']}, {'S1', 'SC1', 'TC1', 'R1'})
+
+    async def test_queue_keeps_current_successor_drafts_and_recorded_requirements_reviews(self):
+        document = self.db['test_design_documents'].docs[0]
+        successor = {'version_id': 'V2', 'status': 'draft', 'parent_version_id': 'V1'}
+        document['versions'].append(successor)
+        self.db['scenarios'].docs[1]['requirements_review_required'] = True
+
+        rows = {row['id']: row for row in (await self.service.listing('P1'))['items']}
+        self.assertEqual(rows['TC2']['status'], 'In review')
+        self.assertEqual(rows['TC2']['href'], '/projects/P1/testcases?review=TC2')
+        self.assertEqual(rows['SC2']['status'], 'Needs review')
+
+        successor['status'] = 'approved'
+        document['active_version_id'] = 'V2'
+        document['versions'].append({'version_id': 'old-draft', 'status': 'draft', 'parent_version_id': 'V1'})
+        self.assertNotIn('TC2', {row['id'] for row in (await self.service.listing('P1'))['items']})
+
+        self.db['testcases'].docs[1]['requirements_review_required'] = True
+        rows = {row['id']: row for row in (await self.service.listing('P1'))['items']}
+        self.assertEqual(rows['TC2']['status'], 'Needs review')
 
     async def test_pagination_and_flag_gates(self):
         first=await self.service.listing('P1',0,1)
