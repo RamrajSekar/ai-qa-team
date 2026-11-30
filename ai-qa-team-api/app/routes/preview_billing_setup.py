@@ -16,20 +16,23 @@ CUTOVER_ID = "team-checkout-preview-v1"
 @router.post("/internal/preview-billing/initialize")
 async def initialize_preview_billing(x_billing_preview_setup: str = Header(default="")):
     token = os.environ.get("BILLING_PREVIEW_SETUP_TOKEN", "")
-    if (
-        os.environ.get("VERCEL_ENV") != "preview"
-        or settings.mongo_db != "ai_qa_billing_preview"
-        or db.name != "ai_qa_billing_preview"
-        or settings.billing.mode != "test"
-        or settings.features.billing_checkout
-        or not settings.features.managed_spend_guard
-        or settings.openai_api_key
-        or settings.managed_spend.cutover_id != CUTOVER_ID
-        or not token
-        or int(os.environ.get("BILLING_PREVIEW_SETUP_EXPIRES", "0")) <= datetime.now(timezone.utc).timestamp()
-        or not compare_digest(token.encode(), x_billing_preview_setup.encode())
-    ):
+    if os.environ.get("VERCEL_ENV") != "preview" or db.name != "ai_qa_billing_preview":
         raise HTTPException(404)
+    if not token or not compare_digest(token.encode(), x_billing_preview_setup.encode()):
+        raise HTTPException(403, "Preview setup authorization was not accepted.")
+    if int(os.environ.get("BILLING_PREVIEW_SETUP_EXPIRES", "0")) <= datetime.now(timezone.utc).timestamp():
+        raise HTTPException(403, "Preview setup authorization expired.")
+    requirements = {
+        "test database": settings.mongo_db == "ai_qa_billing_preview",
+        "sandbox billing": settings.billing.mode == "test",
+        "checkout off during setup": not settings.features.billing_checkout,
+        "spend guard on": settings.features.managed_spend_guard,
+        "managed provider disabled": not settings.openai_api_key,
+        "preview cutover ID": settings.managed_spend.cutover_id == CUTOVER_ID,
+    }
+    missing = [name for name, met in requirements.items() if not met]
+    if missing:
+        raise HTTPException(409, "Missing Preview prerequisites: " + ", ".join(missing))
 
     current = await db["ai_spend_control"].find_one({"_id": "managed"})
     if current:
