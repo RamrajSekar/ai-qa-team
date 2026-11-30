@@ -4,6 +4,9 @@ import certifi
 import ssl
 import os
 
+if os.environ.get("VERCEL_ENV") != "preview" or settings.mongo_db != "ai_qa_billing_preview":
+    raise RuntimeError("Billing sandbox requires the dedicated Preview database.")
+
 tls_config = ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)
 tls_config.load_verify_locations(certifi.where())
 
