@@ -66,9 +66,6 @@ async def lifespan(app: FastAPI):
 # === Initialize App ===
 app = FastAPI(title="AI QA Team API", lifespan=lifespan)
 app.include_router(billing_routes.router)
-from app.routes.preview_billing_setup import router as preview_billing_setup
-app.include_router(preview_billing_setup)
-
 app.include_router(jira_routes.router)
 
 
