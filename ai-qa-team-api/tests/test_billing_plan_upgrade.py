@@ -176,6 +176,24 @@ class PlanUpgradeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(HTTPException, "line quantity or amount"):
             proration(decoded, self.operation, preview=True)
 
+    async def test_stripe_tax_adjusts_the_quote_and_paid_invoice_by_the_same_amount(self):
+        await self.service.quote(self.account, self.user)
+        invoice = self.invoice(self.operation["proration_date"], "paid")
+        invoice.update(object="invoice", subtotal=9907, total_excluding_tax=9907, total=9747, amount_due=9747,
+            amount_paid=9747, automatic_tax={"enabled": True, "status": "complete"})
+        invoice["lines"]["object"] = "list"
+        invoice["total_taxes"] = []
+        for line, (amount, tax_amount) in zip(invoice["lines"]["data"], [(-4854, -308), (14761, 148)]):
+            tax = {"amount": tax_amount, "tax_behavior": "exclusive"}
+            line.update(object="line_item", amount=amount, quantity_decimal="1", taxes=[tax])
+            invoice["total_taxes"].append(tax.copy())
+        decoded = plain(convert_to_stripe_object(invoice))
+        self.assertEqual(proration(decoded, self.operation, preview=True), 9747)
+        self.assertEqual(self.service.invoice_matches(decoded, self.operation), 9747)
+        decoded["total_taxes"][0]["amount"] = -307
+        with self.assertRaisesRegex(HTTPException, "Stripe tax totals"):
+            proration(decoded, self.operation, preview=True)
+
     async def test_cancellation_preserves_access_until_stripe_ends_the_subscription(self):
         self.account["subscription"]["plan"] = "business"
         self.service.billing.quota.transaction = self.service.quota.transaction
