@@ -1,8 +1,8 @@
 """Account-owned checkout operations, verified payment receipts and entitlements.
 
 Provider object IDs are tenant-bound before checkout; return URLs never grant plans.
-Only initial subscriptions/whole monthly renewals are supported. Plan proration and
-additional-seat/request-pack purchases remain unavailable.
+Initial subscriptions and whole monthly renewals are handled here. Sandbox
+prorated upgrades have their own quote and payment checks.
 """
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -164,6 +164,8 @@ class BillingService:
                 "provider_subscription_id": invoice.subscription_id, "livemode": invoice.livemode, "status": "active",
                 "paid_until": max(prior.get("paid_until", 0), invoice.paid_until), "latest_paid_invoice": invoice.invoice_id,
                 "managed_spend_required": True}
+            if prior.get("subscription_id") == binding_id and prior.get("cancel_at_period_end"):
+                billing["cancel_at_period_end"] = True
             await self.db["customer_accounts"].update_one({"_id": account["_id"]}, {"$set": {"billing": billing,
                 "subscription.plan": binding["plan"], "subscription.limits": binding["limits"]}}, session=session)
             await self.db["billing_payment_receipts"].insert_one({"_id": receipt_id, "account_id": account["_id"],

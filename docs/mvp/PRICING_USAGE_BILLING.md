@@ -81,7 +81,7 @@ Only a signed, recent, mode/API-version-matched provider event, followed by fres
 provider invoice/subscription retrieval and account/customer matching, may grant a
 plan. The browser return URL grants nothing. Full initial monthly invoices and
 whole-cycle renewals are supported; proration, discounts, trials, annual terms and
-plan changes are unavailable. Payment receipt identity is per provider/mode/invoice,
+plan changes are unavailable on the initial checkout path. Payment receipt identity is per provider/mode/invoice,
 not just event ID. Transactional fences serialize payment/cancellation/refund races.
 Cancellation/refund-before-payment tombstones prevent late grants. Duplicate
 events cannot refill counters. No raw webhooks, signatures or credentials are
@@ -105,6 +105,22 @@ stored/logged; financial receipts retain scoped normalized identifiers/amounts.
   Live Checkout enables automatic tax and collects billing address/terms consent.
   These declarations do not configure tax registrations or validate legal policy.
 - No automatic overage charges, extra seats or request-pack purchases exist yet.
+
+### Sandbox Team-to-Business upgrade
+
+`FEATURES__BILLING_PLAN_UPGRADES` defaults off and only admits Stripe test-mode Team
+accounts with an active paid monthly subscription and a single subscription item.
+Account owners and admins request a five-minute USD quote, then explicitly confirm
+the quoted prorated amount and next renewal. Stripe updates the same subscription
+with an immediate invoice and applies the pending update after payment. Declines
+and payment authentication leave Team active. An open invoice can be resumed
+through its Stripe-hosted page. Uncertain submissions remain locked for review.
+
+The signed `invoice.paid` event applies Business only after the backend verifies
+the saved invoice, the quoted amounts and the updated Stripe subscription.
+The renewal date and usage counters stay intact. Keep `customer.subscription.updated`
+and `customer.subscription.deleted` enabled for scheduled and final cancellation.
+Live upgrades and paid add-ons are outside this scope.
 
 ## Private configuration (backend only)
 

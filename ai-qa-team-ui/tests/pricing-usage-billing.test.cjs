@@ -5,13 +5,15 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3128';let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});
 after(async()=>browser?.close());
-async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false}={}){
+async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false}={}){
  const context=await browser.newContext();t.after(()=>context.close());
  await context.addCookies([{name:'access_token',value:'synthetic-billing-fixture',url:base}]);
  const user={_id:'fixture',email:'fixture@example.com',name:'Fixture',account_id:'ACC_fixture',account_role:role,onboarding:{onboarding_status:'completed'}};
  const calls=[],dismissed=new Set();let threshold=80;
  const subscription={plan:'free',status:'active',entitlement_version:2,ai_allowance_version:1,usage:{managed_ai_credits_used:40,byok_ai_requests_used:0,projects_used:1,stories_used:2,scenarios_used:3,testcases_used:1,team_members_used:0},limits:{managed_ai_credits_limit:50,byok_ai_requests_limit:50,projects_limit:1,stories_limit:5,scenarios_limit:10,testcases_limit:10,team_members_limit:2,testcases_basic_limit:null,testcases_medium_limit:null,testcases_advanced_limit:null}};
- const status={checkout_available:!portalAvailable,portal_available:portalAvailable,test_mode:true,state:'unconfigured',hosted_domains:{checkout:'checkout.stripe.com',portal:'billing.stripe.com'},pending:pending?{request_id:'a'.repeat(32),plan:'team',state:'UNKNOWN'}:null};
+ const status={checkout_available:!portalAvailable&&!canUpgrade,portal_available:portalAvailable,test_mode:true,state:'unconfigured',
+  upgrade_available:canUpgrade,upgrade_pending:null,hosted_domains:{checkout:'checkout.stripe.com',portal:'billing.stripe.com',invoice:'invoice.stripe.com'},
+  pending:pending?{request_id:'a'.repeat(32),plan:'team',state:'UNKNOWN'}:null};
  await context.route('http://feature-api.test/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname,method=req.method();
   const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,OPTIONS'};
@@ -25,6 +27,10 @@ async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,
   if(path.startsWith('/account/usage/notices/')){dismissed.add(path.split('/')[4]);json={dismissed:true};}
   if(path==='/account/billing')json=status;
   if(path==='/account/billing/portal')json={url:'https://billing.stripe.com/p/session/test-fixture'};
+  if(path==='/account/billing/upgrade/quote')json={quote_id:'b'.repeat(32),amount_due:5000,monthly_cents:14900,renews_at:1798675200};
+  if(path==='/account/billing/upgrade/confirm'){
+   status.upgrade_available=false;status.upgrade_pending='AWAITING_PAYMENT';json={payment_url:null};
+  }
   if(path==='/account/billing/checkout')return route.fulfill({headers,status:unsafeRedirect?200:unauthorizedCheckout?401:502,json:unsafeRedirect?{url:'https://untrusted.example/checkout'}:{detail:'Synthetic uncertain checkout. Resume the saved request.'}});
   await route.fulfill({headers,json});
  });
@@ -87,6 +93,22 @@ test('account plans follow workspace appearance and open the configured portal',
  await page.getByRole('heading',{name:'Fixture billing portal'}).waitFor();
  assert.equal(calls.filter(c=>c.path==='/account/billing/portal'&&c.method==='POST').length,1);
  assert.equal(calls.filter(c=>c.path==='/account/billing/checkout').length,0);
+});
+test('Team upgrade needs explicit confirmation and stays pending until Business is applied',async t=>{
+ const {page,calls,setPlan}=await fixture(t,{canUpgrade:true});
+ setPlan('team');
+ await page.goto(base+'/settings/account/plans');
+ await page.getByRole('button',{name:'Review Business upgrade'}).click();
+ const quote=page.getByRole('region',{name:'Business upgrade quote'});
+ await quote.getByText('$50.00 today',{exact:true}).waitFor();
+ assert.equal(calls.filter(c=>c.path.endsWith('/confirm')).length,0);
+ await quote.getByRole('button',{name:'Confirm Business upgrade'}).click();
+ await page.getByRole('status').filter({hasText:'The Business upgrade is pending'}).waitFor();
+ assert.equal(calls.find(c=>c.path.endsWith('/confirm')).body.quote_id,'b'.repeat(32));
+ await page.getByRole('article',{name:'Team plan',exact:true}).getByText('CURRENT',{exact:true}).waitFor();
+ setPlan('business');
+ await page.getByRole('button',{name:'Refresh billing status'}).click();
+ await page.getByRole('article',{name:'Business plan',exact:true}).getByText('CURRENT',{exact:true}).waitFor();
 });
 test('saved pending checkout resumes its original identity',async t=>{
  const {page,calls}=await fixture(t,{pending:true});await page.goto(base+'/settings/account/plans');
