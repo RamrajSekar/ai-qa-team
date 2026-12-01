@@ -56,7 +56,7 @@ class CustomerAccounts:
             raise HTTPException(404, "Project not found or access denied")
         return account
 
-    async def register(self, document, invitation_token=None, verified_email=False):
+    async def register(self, document, invitation_token=None, verified_email=False, expected_invitation_id=None):
         """Provision only during new signup, never on ordinary login.
 
         Failures leave a non-login-capable PROVISIONING user for explicit repair.
@@ -68,6 +68,8 @@ class CustomerAccounts:
         identity = ObjectId()
         invite = None
         pending = await self.db["account_invitations"].find_one({"_id": email})
+        if expected_invitation_id and (not pending or pending["invitation_id"] != expected_invitation_id):
+            raise HTTPException(409, "Invitation changed. Request a new invitation.")
         if pending and pending.get("status") != "PENDING":
             # A concurrent or interrupted claim must never create a second customer.
             raise HTTPException(409, "Invitation acceptance needs administrative reconciliation.")

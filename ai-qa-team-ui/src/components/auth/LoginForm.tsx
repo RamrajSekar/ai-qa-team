@@ -12,6 +12,15 @@ export default function LoginForm() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [recovering, setRecovering] = useState(false);
+  const [sent, setSent] = useState(false);
+
+  function switchRecovery(recovery: boolean) {
+    setRecovering(recovery);
+    setSent(false);
+    setPassword("");
+    setError("");
+  }
 
   async function handleLogin(event: React.FormEvent) {
     event.preventDefault();
@@ -19,6 +28,18 @@ export default function LoginForm() {
     setError("");
 
     try {
+      if (recovering) {
+        const response = await apiFetch("/auth/forgot-password", {
+          method: "POST",
+          body: JSON.stringify({ email: email.trim() }),
+        });
+        if (!response.ok) {
+          setError(response.status === 429 ? "Too many requests. Please try again in a minute." : "We couldn’t request a reset email. Please try again.");
+          return;
+        }
+        setSent(true);
+        return;
+      }
       const response = await apiFetch("/auth/login", {
         method: "POST",
         body: JSON.stringify({ email, password }),
@@ -33,7 +54,7 @@ export default function LoginForm() {
       closeAuth();
       router.push("/dashboard");
     } catch {
-      setError("We couldn’t sign you in. Please try again.");
+      setError(recovering ? "We couldn’t request a reset email. Please try again." : "We couldn’t sign you in. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -47,6 +68,7 @@ export default function LoginForm() {
         </p>
       )}
 
+      {sent ? <p role="status">If this email has an account with a password, we’ll send a reset link.</p> : <>
       <label htmlFor="login-email">Email</label>
       <input
         id="login-email"
@@ -59,7 +81,7 @@ export default function LoginForm() {
         required
       />
 
-      <label htmlFor="login-password">Password</label>
+      {!recovering && <><label htmlFor="login-password">Password</label>
       <input
         id="login-password"
         name="password"
@@ -69,10 +91,14 @@ export default function LoginForm() {
         value={password}
         onChange={(event) => setPassword(event.target.value)}
         required
-      />
+      /></>}
+      </>}
 
-      <button type="submit" className="auth-submit" disabled={loading}>
-        {loading ? "Signing in…" : "Sign in"}
+      {!sent && <button type="submit" className="auth-submit" disabled={loading}>
+        {recovering ? (loading ? "Sending…" : "Send reset link") : (loading ? "Signing in…" : "Sign in")}
+      </button>}
+      <button type="button" className="auth-back" disabled={loading} onClick={() => switchRecovery(!recovering)}>
+        {recovering ? "Back to sign in" : "Forgot password?"}
       </button>
     </form>
   );

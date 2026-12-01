@@ -31,6 +31,30 @@
   --auth-accent: #c4aff3;
 }
 
+.auth-email-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.auth-email-card {
+  grid-template-columns: minmax(0, 1fr) !important;
+  width: min(460px, 100%) !important;
+}
+
+.auth-back {
+  width: fit-content;
+  color: var(--auth-accent);
+  text-decoration: underline;
+  font-size: 13px;
+}
+
+.auth-heading h1 {
+  font-size: 26px;
+  font-weight: 650;
+}
+
 .auth-close {
   position: absolute;
   z-index: 2;

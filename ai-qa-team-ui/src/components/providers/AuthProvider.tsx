@@ -26,7 +26,6 @@ interface AuthContextValue {
   switchMode: (m: "login" | "signup") => void;
 
   loginWithEmail: (email: string, password: string) => Promise<AuthResponse>;
-  signupWithEmail: (name: string, email: string, password: string) => Promise<AuthResponse>;
   loginWithGoogle: () => void;
 
   logout: () => Promise<void>;
@@ -82,19 +81,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res;
   };
 
-  const signupWithEmail = async (name: string, email: string, password: string) => {
-    const res = await apiFetch("/auth/signup", {
-      method: "POST",
-      body: JSON.stringify({ name, email, password, ...(new URLSearchParams(window.location.hash.slice(1)).get("invite") ? { invitation_token: new URLSearchParams(window.location.hash.slice(1)).get("invite") } : {}) }),
-    });
-    if (res.ok) {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-      setUser(res.data.user);
-      closeAuth();
-    }
-    return res;
-  };
-
   // Load user at startup
   useEffect(() => {
     const controller = new AbortController();
@@ -118,7 +104,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         mode,
         switchMode,
         loginWithEmail,
-        signupWithEmail,
         loginWithGoogle,
         logout,
         refreshSubscription,

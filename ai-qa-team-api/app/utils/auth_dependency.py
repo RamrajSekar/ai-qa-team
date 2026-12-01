@@ -1,6 +1,6 @@
 from fastapi import Request, HTTPException, Depends
 from app.db.connection import db
-from app.utils.jwt_handler import decode_token
+from app.utils.jwt_handler import decode_token, session_matches
 from app.utils.mongo_helper import serialize_doc
 import jwt
 from app.services.customer_accounts import CustomerAccounts, enabled as accounts_enabled
@@ -36,6 +36,8 @@ async def get_current_user(request: Request):
     user = await db["users"].find_one({"email": email})
     if not user:
         raise HTTPException(404, "User not found")
+    if not session_matches(payload, user):
+        raise HTTPException(401, "Session expired or revoked")
 
     if accounts_enabled() or user.get("account_id"):
         await CustomerAccounts(db).require(user)

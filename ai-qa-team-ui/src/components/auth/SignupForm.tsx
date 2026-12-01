@@ -1,29 +1,24 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { useAuth } from "@/components/providers/AuthProvider";
+import { useRef, useState } from "react";
+import { apiFetch } from "@/utils/api";
 
-function signupError(status: number, detail?: unknown) {
-  const message = typeof detail === "string" ? detail.toLowerCase() : "";
-  if (status === 400 || message.includes("already exists")) {
-    return "An account with this email already exists.";
-  }
+function signupError(status: number) {
   if (status === 403 || status === 409) return "Check your invitation link, or sign in if you already have an account.";
   if (status === 422) {
-    return "Please check your name, email, and password.";
+    return "Please check your name and email.";
   }
-  return "We couldn’t create your account. Please try again.";
+  if (status === 429) return "Too many requests. Please try again in a minute.";
+  return "We couldn’t request a verification email. Please try again.";
 }
 
 export default function SignupForm() {
-  const router = useRouter();
-  const { signupWithEmail } = useAuth();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [sent, setSent] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const invitation = useRef<string | null>(null);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -31,14 +26,22 @@ export default function SignupForm() {
     setError("");
 
     try {
-      const response = await signupWithEmail(name.trim(), email.trim(), password);
+      const params = new URLSearchParams(window.location.hash.slice(1));
+      invitation.current ??= params.get("invite");
+      const response = await apiFetch("/auth/signup", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim(), email: email.trim(), invitation_token: invitation.current }),
+      });
       if (!response.ok) {
-        setError(signupError(response.status, response.data?.detail));
+        setError(signupError(response.status));
         return;
       }
-      router.push("/dashboard");
+      if (params.has("invite")) {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+      setSent(true);
     } catch {
-      setError("We couldn’t create your account. Please try again.");
+      setError(signupError(0));
     } finally {
       setLoading(false);
     }
@@ -52,6 +55,7 @@ export default function SignupForm() {
         </p>
       )}
 
+      {sent ? <p role="status">Check your email for a link to verify your address and choose a password. If you already have an account, sign in or reset your password.</p> : <>
       <label htmlFor="signup-name">Full name</label>
       <input
         id="signup-name"
@@ -60,6 +64,7 @@ export default function SignupForm() {
         autoComplete="name"
         placeholder="Your name"
         value={name}
+        maxLength={120}
         onChange={(event) => setName(event.target.value)}
         required
       />
@@ -76,22 +81,12 @@ export default function SignupForm() {
         required
       />
 
-      <label htmlFor="signup-password">Password</label>
-      <input
-        id="signup-password"
-        name="password"
-        type="password"
-        autoComplete="new-password"
-        placeholder="At least 8 characters"
-        minLength={8}
-        value={password}
-        onChange={(event) => setPassword(event.target.value)}
-        required
-      />
+      </>}
 
       <button type="submit" className="auth-submit" disabled={loading}>
-        {loading ? "Creating account…" : "Create account"}
+        {loading ? "Sending…" : sent ? "Resend verification email" : "Send verification email"}
       </button>
+      {sent && <button type="button" className="auth-back" disabled={loading} onClick={() => { setSent(false); setError(""); }}>Change email</button>}
     </form>
   );
 }

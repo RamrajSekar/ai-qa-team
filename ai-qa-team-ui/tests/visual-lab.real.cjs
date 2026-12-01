@@ -6,6 +6,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH);
 const base = process.env.M1A_REAL_URL;
 const work = process.env.M1A_REAL_WORK;
 if (base !== 'http://127.0.0.1:3317' || !work) throw new Error('Task-owned stack required');
+const fixtureAccounts = {
+  owner: { email: process.env.M1A_REAL_OWNER_EMAIL, password: process.env.M1A_REAL_OWNER_PASSWORD },
+  nonmember: { email: process.env.M1A_REAL_NONMEMBER_EMAIL, password: process.env.M1A_REAL_NONMEMBER_PASSWORD },
+};
+if (Object.values(fixtureAccounts).some(({email, password})=>!email || !password)
+    || fixtureAccounts.owner.email.toLowerCase() === fixtureAccounts.nonmember.email.toLowerCase()) {
+  throw new Error('Provide two distinct, verified synthetic accounts for the task-owned development stack');
+}
 const rows = [];
 let stage = 'launch';
 let browser;
@@ -19,7 +27,7 @@ async function check(name, action) {
   rows.push({ check: name, result: 'PASS', seconds: (Date.now()-started)/1000, ...evidence }); persist();
   } catch(error) {
     rows.push({check:name,result:'FAIL',error_type:error.name,seconds:(Date.now()-started)/1000});persist();process.exitCode=1;
-    if(name==='normal_signup_real_UI_login_project_access')throw error;
+    if(name==='normal_UI_login_project_access')throw error;
   }
 }
 async function command(action) {
@@ -34,11 +42,7 @@ async function command(action) {
 }
 async function account(label) {
   const context = await browser.newContext();
-  const email = `m1a-${label}-${Date.now()}@example.com`;
-  const password = crypto.randomBytes(20).toString('hex');
-  const signup = await context.request.post(base+'/api/auth/signup', { data: { name: 'M1A '+label, email, password } });
-  assert(signup.status() === 200, 'Normal development signup unavailable');
-  await context.clearCookies(); // Require normal UI login, not the signup-issued session.
+  const { email, password } = fixtureAccounts[label];
   const page = await context.newPage();
   page.setDefaultTimeout(30000); page.setDefaultNavigationTimeout(90000);
   await page.goto(base+'/auth?mode=login');
@@ -81,7 +85,7 @@ async function main() {
     assert(response.status()===202,'UI start rejected');
     return (await response.json()).run_id;
   }
-  await check('normal_signup_real_UI_login_project_access',async()=>{
+  await check('normal_UI_login_project_access',async()=>{
     owner=await account('owner');
     const response=await owner.context.request.post(base+'/api/projects',{data:{name:'M1A dedicated development fixture',created_by:owner.email}});
     assert(response.status()===200,'Project creation rejected'); project=(await response.json()).project_id;

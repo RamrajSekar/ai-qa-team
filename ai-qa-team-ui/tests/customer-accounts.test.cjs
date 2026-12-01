@@ -29,7 +29,9 @@ async function fixture(t, { role = 'OWNER', pending = false, signup = false, ema
       if (!authenticated) return route.fulfill({ status: 401, headers, json: { detail: 'Fixture signed out' } });
       json = { user };
     }
-    if (url.pathname === '/auth/signup') { authenticated = true; user.account_role = 'MEMBER'; user.onboarding.onboarding_status = 'completed'; json = { user }; }
+    if (url.pathname === '/auth/signup' || url.pathname === '/auth/forgot-password') json = { status: 'check_email' };
+    if (url.pathname === '/auth/verify-email') json = { status: 'verified' };
+    if (url.pathname === '/auth/reset-password') json = { status: 'password_updated' };
     if (url.pathname === '/account') {
       if (request.method() === 'PATCH') { account.name = body.name; account.setup_status = 'COMPLETE'; }
       json = account;
@@ -108,17 +110,45 @@ test('account member cannot invite or rename and does not start new-customer onb
   assert.equal(await page.getByRole('button', { name: /Create Project/ }).first().isDisabled(), true);
 });
 
-test('invited local signup submits token in body and clears fragment on success', async t => {
+test('invited local signup verifies email before setting a password or signing in', async t => {
   const { page, calls } = await fixture(t, { signup: true });
   await page.goto(base + '/auth?mode=signup#invite=synthetic-ui-invitation');
   await page.getByLabel('Full name').fill('Synthetic Member');
   await page.getByLabel('Work email').fill('member@example.com');
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-test-password');
-  await page.getByRole('button', { name: 'Create account', exact: true }).click();
-  await page.waitForURL('**/dashboard');
+  await page.getByRole('button', { name: 'Send verification email', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Check your email for a link' }).waitFor();
   const signup = calls.find(call => call.path === '/auth/signup');
   assert.equal(signup.body.invitation_token, 'synthetic-ui-invitation');
+  assert.equal(signup.body.password, undefined);
   assert.equal(new URL(page.url()).hash, '');
+  assert.equal(new URL(page.url()).pathname, '/auth');
+  await page.goto(base + '/auth/verify#token=synthetic-email-token');
+  await page.getByLabel('New password', { exact: true }).fill('synthetic-test-password');
+  await page.getByLabel('Confirm password', { exact: true }).fill('synthetic-test-password');
+  await page.getByRole('button', { name: 'Verify email and create account' }).click();
+  await page.getByRole('status').filter({ hasText: 'Email verified' }).waitFor();
+  assert.equal(calls.find(call => call.path === '/auth/verify-email').body.token, 'synthetic-email-token');
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('forgot password requests email and the reset link updates the password', async t => {
+  const { page, calls } = await fixture(t, { signup: true });
+  await page.goto(base + '/auth?mode=login');
+  await page.getByRole('button', { name: 'Forgot password?' }).click();
+  await page.getByLabel('Email', { exact: true }).fill('member@example.com');
+  await page.getByRole('button', { name: 'Send reset link' }).click();
+  await page.getByRole('status').filter({ hasText: 'we’ll send a reset link' }).waitFor();
+  assert.deepEqual(calls.find(call => call.path === '/auth/forgot-password').body, { email: 'member@example.com' });
+  await page.goto(base + '/auth/reset#token=synthetic-reset-token');
+  await page.getByLabel('New password', { exact: true }).fill('replacement-test-password');
+  await page.getByLabel('Confirm password', { exact: true }).fill('try-again-password');
+  await page.getByRole('button', { name: 'Reset password', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'passwords don’t match' }).waitFor();
+  assert.equal(calls.some(call => call.path === '/auth/reset-password'), false);
+  await page.getByLabel('Confirm password', { exact: true }).fill('replacement-test-password');
+  await page.getByRole('button', { name: 'Reset password', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Password updated' }).waitFor();
+  assert.equal(calls.find(call => call.path === '/auth/reset-password').body.token, 'synthetic-reset-token');
 });
 
 
@@ -216,7 +246,7 @@ test('split AI allowances show separate Managed credits and BYOK requests', asyn
   await byok.waitFor();
   assert.equal(await managed.getAttribute('value'), '1'); assert.equal(await managed.getAttribute('max'), '25');
   assert.equal(await byok.getAttribute('value'), '2'); assert.equal(await byok.getAttribute('max'), '25');
-  await section.getByText(/One request uses one unit/).waitFor();
+  await section.getByText(/1 unit per request/).waitFor();
   await section.getByText(/Uses your key and provider billing/).waitFor();
   assert.equal(await section.getByRole('heading', { name: 'Execution Usage', exact: true }).count(), 0);
   assert.equal(await section.getByRole('progressbar', { name: 'AI Requests usage', exact: true }).count(), 0);

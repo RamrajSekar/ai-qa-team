@@ -14,9 +14,9 @@ with patch.dict(os.environ, {"MONGO_URI": "mongodb://localhost:27017", "MONGO_DB
     from pymongo.errors import DuplicateKeyError
     from app.config import settings, FeatureFlags
     from app.services.customer_accounts import CustomerAccounts, now
+    from app.services.auth_email import COLLECTION, issue_link, consume_link
     from app.services.account_migration import plan_accounts, apply_accounts
     from app.routes import account_routes, auth_routes, project_routes
-    from app.models.user_model import User
     from app.models.project_model import ProjectCreate
     from app.services import project_team_service
     from app.utils import project_authorization, auth_dependency
@@ -26,6 +26,10 @@ def matches(doc, query):
     for key, expected in query.items():
         value = doc.get(key)
         if isinstance(expected, dict):
+            if "$not" in expected and matches(doc, {key: expected["$not"]}): return False
+            if "$exists" in expected and (key in doc) != expected["$exists"]: return False
+            if "$type" in expected and expected["$type"] == "string" and not isinstance(value, str): return False
+            if "$ne" in expected and value == expected["$ne"]: return False
             if "$gt" in expected:
                 target = expected["$gt"]
                 if isinstance(value, datetime) and isinstance(target, datetime):
@@ -56,15 +60,20 @@ class Collection:
     async def update_one(self, query, update, upsert=False):
         row = next((doc for doc in self.docs if matches(doc, query)), None)
         if row is None and upsert:
-            row = {**query, **update.get("$setOnInsert", {})}; self.docs.append(row)
+            row = {key: value for key, value in query.items() if not isinstance(value, dict)}
+            if any(row.get("_id") == doc.get("_id") for doc in self.docs): raise DuplicateKeyError("synthetic")
+            row.update(update.get("$setOnInsert", {}))
+            self.docs.append(row)
         if row is None: return SimpleNamespace(matched_count=0, modified_count=0)
         row.update(deepcopy(update.get("$set", {})))
+        for key in update.get("$unset", {}): row.pop(key, None)
+        for key, increment in update.get("$inc", {}).items(): row[key] = row.get(key, 0) + increment
         return SimpleNamespace(matched_count=1, modified_count=1)
     async def find_one_and_update(self, query, update, **kwargs):
         old = await self.find_one(query)
-        if old is None: return None
-        await self.update_one(query, update)
-        return await self.find_one({"_id": old["_id"]})
+        if old is None and not kwargs.get("upsert"): return None
+        await self.update_one(query, update, upsert=kwargs.get("upsert", False))
+        return await self.find_one({"_id": (old or query)["_id"]})
     async def delete_one(self, query):
         old = next((row for row in self.docs if matches(row, query)), None)
         if old is not None: self.docs.remove(old)
@@ -130,16 +139,81 @@ class AccountsTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[account_routes.get_current_user] = lambda: dict(user)
         return TestClient(app)
 
-    async def test_signup_ignores_client_account_assignment_and_returns_safe_identity(self):
-        payload = User(name="Customer", email="new@example.com", password="synthetic", account_id="FORGED", account_role="OWNER")
-        with patch.object(auth_routes.pwd_context, "hash", return_value="hash"), patch.object(auth_routes, "store_refresh_token"), patch.object(auth_routes, "ensure_platform_owner", AsyncMock()):
-            response = await auth_routes.signup(payload)
-        body = __import__('json').loads(response.body)
-        self.assertNotEqual(body["user"]["account_id"], "FORGED")
-        self.assertEqual(body["user"]["account_role"], "OWNER")
-        self.assertNotIn("password", body["user"])
-        self.assertNotIn("invitation_token", body["user"])
+    async def test_verified_signup_ignores_client_account_assignment(self):
+        payload = auth_routes.PasswordFromLink(token="synthetic", password="synthetic", account_id="FORGED", account_role="ADMIN")
+        challenge = {"email": "new@example.com", "details": {"name": "Customer"}}
+        with patch.object(auth_routes.pwd_context, "hash", return_value="hash"), patch.object(auth_routes, "consume_link", AsyncMock(return_value=challenge)), patch.object(auth_routes, "ensure_platform_owner", AsyncMock()):
+            response = await auth_routes.verify_email(payload)
+        self.assertEqual(response, {"status": "verified"})
+        user = self.db["users"].docs[0]
+        self.assertNotEqual(user["account_id"], "FORGED")
+        self.assertEqual(user["account_role"], "OWNER")
         self.assertEqual(self.db["customer_accounts"].docs[0]["setup_status"], "PENDING")
+
+    async def test_email_links_are_purpose_bound_expiring_and_single_use(self):
+        email = "verify@example.com"
+        token = await issue_link(self.db, "signup", email, name="Fixture")
+        self.assertNotIn(token.split(".")[1], repr(self.db[COLLECTION].docs))
+        self.assertIsNone(await issue_link(self.db, "signup", email))
+        with self.assertRaises(HTTPException):
+            await consume_link(self.db, "reset", token)
+        self.assertEqual((await consume_link(self.db, "signup", token))["email"], email)
+        with self.assertRaises(HTTPException):
+            await consume_link(self.db, "signup", token)
+        expired = await issue_link(self.db, "signup", "expired@example.com")
+        self.db[COLLECTION].docs[-1]["expires_at"] = now() - timedelta(seconds=1)
+        with self.assertRaises(HTTPException):
+            await consume_link(self.db, "signup", expired)
+
+    async def test_invited_email_signup_creates_no_identity_or_session_before_verification(self):
+        owner = await self.owner()
+        email = "invited@example.com"
+        invite = await self.service.invite(owner, email, "MEMBER")
+        email_delivery = AsyncMock()
+        app = FastAPI()
+        app.include_router(auth_routes.router)
+        with patch.object(auth_routes, "require_mail_configuration"), patch.object(auth_routes, "deliver_link", email_delivery), patch.object(auth_routes.pwd_context, "hash", return_value="hash"):
+            client = TestClient(app)
+            request = client.post("/auth/signup", json={"name": "Invited User", "email": email, "password": "ignored-password", "invitation_token": invite["token"]})
+            self.assertEqual(request.status_code, 202)
+            self.assertFalse(request.cookies)
+            self.assertIsNone(await self.db["users"].find_one({"email": email}))
+            self.assertEqual((await self.db["account_invitations"].find_one({"_id": email}))["status"], "PENDING")
+            token = email_delivery.await_args.args[2]
+            self.assertNotIn(token, request.text)
+            verified = client.post("/auth/verify-email", json={"token": token, "password": "chosen-password"})
+            self.assertEqual(verified.status_code, 200)
+            self.assertFalse(verified.cookies)
+            self.assertEqual(client.post("/auth/verify-email", json={"token": token, "password": "another-password"}).status_code, 400)
+        user = await self.db["users"].find_one({"email": email})
+        self.assertEqual(user["account_id"], owner["account_id"])
+        self.assertEqual(user["account_role"], "MEMBER")
+        self.assertIn("email_verified_at", user)
+
+    async def test_reset_is_generic_and_invalidates_existing_access_and_refresh_tokens(self):
+        user = await self.owner()
+        email = user["email"]
+        access = auth_routes.create_access_token({"email": email, "role": "admin"})
+        refresh = auth_routes.create_refresh_token({"email": email, "role": "admin"})
+        app = FastAPI()
+        app.include_router(auth_routes.router)
+        delivery = AsyncMock()
+        with patch.object(auth_routes, "require_mail_configuration"), patch.object(auth_routes, "deliver_link", delivery), patch.object(auth_routes.pwd_context, "hash", return_value="new-hash"), patch.object(auth_routes, "get_refresh_token", return_value=refresh):
+            client = TestClient(app)
+            known = client.post("/auth/forgot-password", json={"email": email})
+            unknown = client.post("/auth/forgot-password", json={"email": "unknown@example.com"})
+            self.assertEqual((known.status_code, known.json()), (unknown.status_code, unknown.json()))
+            delivery.assert_awaited_once()
+            token = delivery.await_args.args[2]
+            reset = client.post("/auth/reset-password", json={"token": token, "password": "new-password"})
+            self.assertEqual(reset.status_code, 200)
+            self.assertEqual(client.post("/auth/reset-password", json={"token": token, "password": "other-password"}).status_code, 400)
+            self.assertEqual(client.get("/auth/me?refresh_usage=false", headers={"Authorization": f"Bearer {access}"}).status_code, 401)
+            self.assertEqual(client.post("/auth/refresh", headers={"Cookie": f"refresh_token={refresh}"}).status_code, 401)
+            with patch.object(auth_routes.pwd_context, "verify", side_effect=lambda value, stored: (value, stored) == ("new-password", "new-hash")), patch.object(auth_routes, "store_refresh_token"):
+                self.assertEqual(client.post("/auth/login", json={"email": email, "password": "old-password"}).status_code, 401)
+                self.assertEqual(client.post("/auth/login", json={"email": email, "password": "new-password"}).status_code, 200)
+        self.assertEqual((await self.db["users"].find_one({"email": email}))["password"], "new-hash")
 
     async def test_name_is_in_onboarding_and_project_creation_uses_authoritative_account(self):
         owner = await self.owner(); client = self.client(owner)

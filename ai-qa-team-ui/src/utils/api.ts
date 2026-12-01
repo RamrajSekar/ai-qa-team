@@ -62,7 +62,7 @@ export async function apiFetch(url: string, options: APIOptions = {}): Promise<A
   /* ----------------------------
      AUTO REFRESH TOKEN FLOW
   ---------------------------- */
-  const authAction = /\/auth\/(login|signup|refresh|logout)(?:[?#]|$)/.test(path);
+  const authAction = /\/auth\/(login|signup|verify-email|forgot-password|reset-password|refresh|logout)(?:[?#]|$)/.test(path);
   if (res.status === 401 && !retry && !authAction) {
     options.signal?.throwIfAborted();
     const refreshed = await waitForRefresh(refreshSession(API_URL), options.signal);

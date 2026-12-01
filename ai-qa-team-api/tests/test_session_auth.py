@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
@@ -23,7 +23,6 @@ TEST_ENV = {
 }
 
 with patch.dict(os.environ, TEST_ENV):
-    from app.models.user_model import User
     from app.routes import auth_routes
     from app.utils import auth_cookies
     from app.utils.mongo_helper import serialize_public_user
@@ -38,7 +37,7 @@ class _UsersCollection:
         self.existing = existing
         self.inserted = None
 
-    async def find_one(self, _query):
+    async def find_one(self, _query, *_args):
         return self.existing
 
     async def insert_one(self, document):
@@ -47,27 +46,27 @@ class _UsersCollection:
 
 
 class AuthSessionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_signup_registers_refresh_token_and_returns_safe_user(self):
+    async def test_email_verification_provisions_user_without_issuing_session(self):
         users = _UsersCollection()
         fake_db = {"users": users}
 
         with (
             patch.object(auth_routes, "db", fake_db),
             patch.object(auth_routes.pwd_context, "hash", return_value="stored-password-hash"),
-            patch.object(auth_routes, "create_access_token", return_value="access-token"),
-            patch.object(auth_routes, "create_refresh_token", return_value="refresh-token"),
+            patch.object(auth_routes, "accounts_enabled", return_value=False),
+            patch.object(auth_routes, "consume_link", AsyncMock(return_value={"email": "new@example.com", "details": {"name": "New User"}})),
             patch.object(auth_routes, "store_refresh_token") as store_refresh,
             patch.object(auth_routes, "activate_pending_memberships", return_value=0),
         ):
-            response = await auth_routes.signup(
-                User(name="New User", email="new@example.com", password="secret")
+            response = await auth_routes.verify_email(
+                auth_routes.PasswordFromLink(token="synthetic", password="synthetic-password")
             )
 
-        store_refresh.assert_called_once_with("new@example.com", "refresh-token")
-        payload = json.loads(response.body)
-        self.assertEqual(payload["user"]["email"], "new@example.com")
-        self.assertNotIn("password", payload["user"])
-        self.assertNotIn("password_hash", payload["user"])
+        store_refresh.assert_not_called()
+        self.assertEqual(response, {"status": "verified"})
+        self.assertEqual(users.inserted["email"], "new@example.com")
+        self.assertEqual(users.inserted["password"], "stored-password-hash")
+        self.assertIn("email_verified_at", users.inserted)
 
     async def test_login_uses_same_refresh_registration_and_safe_serializer(self):
         users = _UsersCollection(
@@ -84,6 +83,7 @@ class AuthSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(auth_routes, "db", {"users": users}),
+            patch.object(auth_routes, "accounts_enabled", return_value=False),
             patch.object(auth_routes.pwd_context, "verify", return_value=True),
             patch.object(auth_routes, "create_access_token", return_value="access-token"),
             patch.object(auth_routes, "create_refresh_token", return_value="refresh-token"),
@@ -158,6 +158,7 @@ class AuthSessionTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(auth_routes, "get_refresh_token", return_value="existing-refresh"),
             patch.object(auth_routes, "db", {"users": _UsersCollection({"email": "safe@example.com"})}),
+            patch.object(auth_routes, "accounts_enabled", return_value=False),
             patch.object(auth_routes, "create_access_token", return_value="new-access-token"),
         ):
             response = await auth_routes.refresh_token(request)

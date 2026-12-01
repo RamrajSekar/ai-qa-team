@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Request, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Request, Depends, HTTPException
 from fastapi.responses import RedirectResponse,JSONResponse
 from app.db.connection import db
 from app.models.user_model import User, OnboardingModel
@@ -11,19 +11,49 @@ from app.utils.mongo_helper import serialize_public_user
 from app.utils.auth_cookies import clear_auth_cookies, set_access_cookie, set_auth_cookies
 import jwt
 from app.utils.auth_dependency import get_current_user, role_required, extract_token
-from app.utils.jwt_handler import create_access_token, decode_token, create_refresh_token
+from app.utils.jwt_handler import create_access_token, decode_token, create_refresh_token, session_matches
 from datetime import datetime, timezone
 from app.models.subscription import Subscription
 from app.services.sync_usage import sync_usage
 from app.services.project_team_service import activate_pending_memberships
 from app.services.platform_role_service import ensure_platform_owner
-from app.services.customer_accounts import CustomerAccounts, enabled as accounts_enabled
+from app.services.customer_accounts import CustomerAccounts, enabled as accounts_enabled, token_digest
+from app.services.auth_email import INVALID_LINK, consume_link, deliver_link, issue_link, limit_delivery_requests
+from app.services.invitation_email import require_mail_configuration
 from app.utils.safe_validation_route import SafeValidationRoute
+from pydantic import BaseModel, EmailStr, Field, SecretStr
+from secrets import compare_digest
 
 
 router = APIRouter(prefix="/auth", tags=["Auth"], route_class=SafeValidationRoute)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+
+class EmailRequest(BaseModel):
+    email: EmailStr
+
+
+class SignupRequest(EmailRequest):
+    name: str = Field(min_length=1, max_length=120)
+    invitation_token: SecretStr | None = Field(default=None, max_length=256)
+
+
+class PasswordFromLink(BaseModel):
+    token: SecretStr = Field(max_length=108)
+    password: SecretStr = Field(min_length=8, max_length=72)
+
+
+def link_password(body: PasswordFromLink) -> str:
+    password = body.password.get_secret_value()
+    if len(password.encode("utf-8")) > 72 or "\x00" in password:
+        raise HTTPException(422, "Use at least eight characters and at most 72 bytes.")
+    return password
+
+
+async def begin_email_request(request: Request, purpose: str):
+    require_mail_configuration()
+    await limit_delivery_requests(db, purpose, request.client.host if request.client else "unknown")
 
 
 def google_identity_metadata(user_info: dict) -> dict:
@@ -48,19 +78,36 @@ def to_json_safe(obj):
         return obj.isoformat()
     return obj
 
-@router.post("/signup")
-async def signup(user: User):
-    try:
-        if not isinstance(user.password, str) or not user.password or len(user.password) > 4096:
-            raise HTTPException(422, "A valid password is required.")
-        # 1️⃣ Check for existing email BEFORE doing anything else
-        normalized_email = str(user.email).strip().lower()
-        existing = await db["users"].find_one({"email": normalized_email})
-        if existing:
-            raise HTTPException(400, "Email already exists")
+@router.post("/signup", status_code=202)
+async def signup(body: SignupRequest, request: Request, background_tasks: BackgroundTasks):
+    email = str(body.email).strip().lower()
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "A name is required.")
+    await begin_email_request(request, "signup")
+    if not await db["users"].find_one({"email": email}, {"_id": 1}):
+        invitation_id = None
+        if accounts_enabled() and body.invitation_token:
+            invite = await db["account_invitations"].find_one({"_id": email, "status": "PENDING"})
+            if not invite or not compare_digest(invite["token_digest"], token_digest(body.invitation_token.get_secret_value())):
+                raise HTTPException(403, "Use a valid account invitation link.")
+            invitation_id = invite["invitation_id"]
+        token = await issue_link(db, "signup", email, name=name, invitation_id=invitation_id)
+        if token:
+            background_tasks.add_task(deliver_link, email, "signup", token)
+    return {"status": "check_email"}
 
-        # 2️⃣ Hash password
-        hashed_pw = await run_in_threadpool(pwd_context.hash, user.password)
+
+@router.post("/verify-email")
+async def verify_email(body: PasswordFromLink):
+    password = link_password(body)
+    challenge = await consume_link(db, "signup", body.token.get_secret_value())
+    normalized_email = challenge["email"]
+    details = challenge["details"]
+    try:
+        if await db["users"].find_one({"email": normalized_email}, {"_id": 1}):
+            raise HTTPException(409, "An account already exists. Sign in or reset your password.")
+        hashed_pw = await run_in_threadpool(pwd_context.hash, password)
 
         # 3️⃣ Create subscription (in memory)
         subscription = Subscription(plan="free")
@@ -70,12 +117,13 @@ async def signup(user: User):
         onboarding = OnboardingModel()
         # 4️⃣ Prepare user document (NOT Pydantic model)
         user_doc = {
-            "name": user.name,
+            "name": details["name"],
             "email": normalized_email,
             "password": hashed_pw,
             "provider": "local",
             "role": "admin",
             "platform_role": "NONE",
+            "email_verified_at": datetime.now(timezone.utc),
             "subscription": subscription_dict,
             "onboarding":onboarding.model_dump(),
             "created_at": datetime.now(timezone.utc),
@@ -83,24 +131,53 @@ async def signup(user: User):
 
         # 5️⃣ Insert ONLY AFTER everything validated
         if accounts_enabled():
-            await CustomerAccounts(db).register(user_doc, user.invitation_token.get_secret_value() if user.invitation_token else None)
+            await CustomerAccounts(db).register(
+                user_doc, verified_email=True, expected_invitation_id=details.get("invitation_id"),
+            )
         else:
             result = await db["users"].insert_one(user_doc)
             user_doc["_id"] = str(result.inserted_id)
         await ensure_platform_owner(user_doc, trusted_for_bootstrap=True, users_collection=db["users"])
 
-        # 6️⃣ Generate tokens
-        access = create_access_token({"email": normalized_email, "role": "admin"})
-        refresh = create_refresh_token({"email": normalized_email, "role": "admin"})
-        await run_in_threadpool(store_refresh_token, normalized_email, refresh)
-        safe_user_doc = serialize_public_user(user_doc)
-        response = JSONResponse({"user": safe_user_doc})
-        set_auth_cookies(response, access, refresh)
-        return response
+        return {"status": "verified"}
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(status_code=503, detail="Signup could not be completed. Contact support before retrying a partially created account.") from None
+
+
+@router.post("/forgot-password", status_code=202)
+async def forgot_password(body: EmailRequest, request: Request, background_tasks: BackgroundTasks):
+    await begin_email_request(request, "reset")
+    email = str(body.email).strip().lower()
+    user = await db["users"].find_one({"email": email, "password": {"$type": "string"},
+                                     "account_state": {"$ne": "PROVISIONING"}},
+                                    {"session_version": 1})
+    if user:
+        token = await issue_link(db, "reset", email, user_id=user["_id"],
+                                 session_version=user.get("session_version"))
+        if token:
+            background_tasks.add_task(deliver_link, email, "reset", token)
+    return {"status": "check_email"}
+
+
+@router.post("/reset-password")
+async def reset_password(body: PasswordFromLink):
+    password = link_password(body)
+    challenge = await consume_link(db, "reset", body.token.get_secret_value())
+    details = challenge["details"]
+    version = details["session_version"]
+    hashed_pw = await run_in_threadpool(pwd_context.hash, password)
+    result = await db["users"].update_one(
+        {"_id": details["user_id"], "email": challenge["email"], "password": {"$type": "string"},
+         "session_version": version if version is not None else {"$exists": False}},
+        {"$set": {"password": hashed_pw}, "$inc": {"session_version": 1}},
+    )
+    if not result.modified_count:
+        raise HTTPException(400, INVALID_LINK)
+    response = JSONResponse({"status": "password_updated"})
+    clear_auth_cookies(response)
+    return response
 
 
 @router.post("/login")
@@ -132,8 +209,9 @@ async def login(credentials: dict):
             user_data["subscription"] = to_json_safe(account["subscription"])
             user_data["billing_scope"] = "ACCOUNT"
 
-    access = create_access_token({"email": user_data["email"], "role": user_data["role"]})
-    refresh = create_refresh_token({"email": user_data["email"], "role": user_data["role"]})
+    claims = {"email": user_data["email"], "role": user_data["role"], "session_version": user.get("session_version", 0)}
+    access = create_access_token(claims)
+    refresh = create_refresh_token(claims)
 
     await run_in_threadpool(store_refresh_token, user_data["email"], refresh)
 
@@ -277,8 +355,9 @@ async def oauth_callback(request: Request, provider: str):
             await activate_pending_memberships(persisted_user)
 
         # ---- issue tokens using the persisted application role ----
-        access_token = create_access_token({"email": email, "role": persisted_role})
-        refresh_token = create_refresh_token({"email": email, "role": persisted_role})
+        claims = {"email": email, "role": persisted_role, "session_version": (persisted_user or {}).get("session_version", 0)}
+        access_token = create_access_token(claims)
+        refresh_token = create_refresh_token(claims)
 
         # store refresh token in Redis
         await run_in_threadpool(store_refresh_token, email, refresh_token)
@@ -314,12 +393,12 @@ async def refresh_token(request: Request):
         raise HTTPException(status_code=401, detail="Refresh token expired or revoked")
 
     user = await db["users"].find_one({"email": email})
-    if accounts_enabled() or (user and user.get("account_id")):
-        if not user:
-            raise HTTPException(401, "User not found.")
+    if not user or not session_matches(payload, user):
+        raise HTTPException(401, "Refresh token expired or revoked")
+    if accounts_enabled() or user.get("account_id"):
         await CustomerAccounts(db).require(user)
     # Issue NEW access token
-    new_access = create_access_token({"email": email, "role": payload.get("role")})
+    new_access = create_access_token({"email": email, "role": payload.get("role"), "session_version": user.get("session_version", 0)})
     response = JSONResponse({"status": "ok"})
     set_access_cookie(response, new_access)
 
@@ -386,6 +465,8 @@ async def get_my_profile(request: Request, refresh_usage: bool = True):
     user = await db["users"].find_one({"email": user_email})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if not session_matches(payload, user):
+        raise HTTPException(401, "Session expired or revoked")
 
     if accounts_enabled() or user.get("account_id"):
         await CustomerAccounts(db).require(user)

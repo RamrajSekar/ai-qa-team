@@ -8,16 +8,22 @@ after(async()=>browser?.close());
 async function fixture(t,fail=false,override){
  const context=await browser.newContext();t.after(()=>context.close());let failed=fail;const calls=[];
  const catalog=require('./pricing-catalog-fixture.cjs')();if(override)override(catalog);
- await context.route('http://feature-api.test/**',async route=>{calls.push(route.request().method());const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true'};if(failed){failed=false;return route.fulfill({status:503,json:{detail:'Synthetic unavailable'},headers});}return route.fulfill({json:catalog,headers});});
- const page=await context.newPage();page.setDefaultTimeout(30000);page.setDefaultNavigationTimeout(90000);return{page,calls};
+ await context.route('http://feature-api.test/**',async route=>{calls.push(route.request().method());const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true'};if(failed&&new URL(route.request().url()).pathname==='/auth/pricing')return route.fulfill({status:503,json:{detail:'Synthetic unavailable'},headers});return route.fulfill({json:catalog,headers});});
+ const page=await context.newPage();page.setDefaultTimeout(30000);page.setDefaultNavigationTimeout(90000);return{page,calls,restoreCatalog:()=>{failed=false;}};
 }
 test('anonymous pricing compares four account plans without checkout',async t=>{
  const{page,calls}=await fixture(t);await page.goto(base+'/pricing');
  for(const name of ['Free','Team','Business','Enterprise'])await page.getByRole('heading',{name,exact:true}).waitFor();
  assert.match(await page.getByRole('article',{name:'Team plan'}).innerText(),/\$49/);
  assert.match(await page.getByRole('article',{name:'Business plan'}).innerText(),/\$149/);
- assert.equal(await page.getByRole('button',{name:'Team coming soon'}).isDisabled(),true);
- await page.getByText(/Paid plans and add-ons are planned/).waitFor();
+ for(const plan of ['Team','Business']){
+  const tile=page.getByRole('article',{name:`${plan} plan`});
+  assert.equal(await tile.getByRole('link',{name:'Sign up',exact:true}).getAttribute('href'),'/auth?mode=signup');
+  assert.equal(await tile.getByRole('button',{name:/coming soon/i}).count(),0);
+ }
+ assert.equal(await page.locator('.lp-pricing-featured').count(),0);
+ assert.equal(await page.getByRole('button',{name:'Enterprise coming soon'}).isDisabled(),true);
+ await page.getByText(/Live checkout is unavailable/).waitFor();
  await page.getByText(/Requests are not tokens/).waitFor();
  const comparison=page.getByRole('table');assert.match(await comparison.innerText(),/Users, including owner/);
  assert.match(await comparison.getByRole('row',{name:/Test cases/}).innerText(),/10\s+3,000\s+15,000/);
@@ -27,8 +33,8 @@ test('anonymous pricing compares four account plans without checkout',async t=>{
  if(process.env.PRICING_MOBILE_SCREENSHOT)await page.screenshot({path:process.env.PRICING_MOBILE_SCREENSHOT,fullPage:true});
 });
 test('pricing catalog failure offers a bounded user-initiated retry',async t=>{
- const{page}=await fixture(t,true);await page.goto(base+'/pricing');await page.getByRole('alert').filter({hasText:'Pricing details are temporarily unavailable.'}).waitFor();
- await page.getByRole('button',{name:'Try again'}).click();await page.getByRole('heading',{name:'Team',exact:true}).waitFor();
+ const{page,restoreCatalog}=await fixture(t,true);await page.goto(base+'/pricing');await page.getByRole('alert').filter({hasText:'Pricing details are temporarily unavailable.'}).waitFor();
+ restoreCatalog();await page.getByRole('button',{name:'Try again'}).click();await page.getByRole('heading',{name:'Team',exact:true}).waitFor();
 });
 
 test('landing page explains Test Design in three steps without future execution claims',async t=>{
