@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import AIPoolUsage from "./AIPoolUsage";
+import ManageBilling from "./ManageBilling";
 import UsageExperience, {type AccountUsageExperience} from "./UsageExperience";
 import { useFeatures } from "@/components/providers/FeatureFlagsProvider";
 import styles from "./SubscriptionUsage.module.css";
@@ -45,7 +46,10 @@ export default function SubscriptionUsage({ subscription, experience, onRefresh 
   return <section className={styles.section} aria-labelledby="subscription-usage-title">
     <header className={styles.header}>
       <div><p className="workspace-eyebrow">Account subscription</p><h2 id="subscription-usage-title">Subscription &amp; usage</h2><p className={styles.description}>One shared allowance for your account’s users and projects.</p></div>
-      <div><Link href="/settings/account/plans" className="workspace-button">View plans</Link></div>
+      <div className={styles.actions}>
+        <Link href="/settings/account/plans" className="workspace-button">View plans</Link>
+        <ManageBilling />
+      </div>
       <dl className={styles.plan}><div><dt>Plan</dt><dd><strong>{title(subscription.plan)}</strong></dd></div><div><dt>Status</dt><dd><strong className={styles.status}>{title(subscription.status)}</strong></dd></div></dl>
     </header>
 

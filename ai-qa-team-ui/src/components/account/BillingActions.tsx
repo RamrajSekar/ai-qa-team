@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { apiFetch } from "@/utils/api";
+import { openHostedBillingPage } from "@/utils/billing";
 
 interface BillingStatus {
   hosted_domains: {checkout: string; portal: string; invoice?: string};
@@ -71,7 +72,7 @@ export default function BillingActions({ onRefresh, renderPlans }: {
     }
   }
   useEffect(() => { const controller = new AbortController(); void read(controller.signal).then(response => {if (!controller.signal.aborted) applyStatus(response);}).catch(() => {}); return () => controller.abort(); }, [read, applyStatus]);
-  async function action(kind: "portal" | "portal/cancel" | "checkout", plan?: "team" | "business", resume?: string) {
+  async function action(kind: "portal/cancel" | "checkout", plan?: "team" | "business", resume?: string) {
     setBusy(true); setError("");
     setRefreshNotice("");
     const requestId = plan ? resume || requests[plan] || crypto.randomUUID().replaceAll("-", "") : undefined;
@@ -80,9 +81,7 @@ export default function BillingActions({ onRefresh, renderPlans }: {
       const response = await apiFetch(`/account/billing/${kind}`, {method: "POST", retry: true,
         ...(plan ? {body: JSON.stringify({plan, request_id: requestId})} : {})});
       if (!response.ok) throw new Error(typeof response.data?.detail === "string" ? response.data.detail : "Billing could not be confirmed. Refresh status before trying again.");
-      const url = new URL(response.data.url);
-      if (url.protocol !== "https:" || url.hostname !== (plan ? status?.hosted_domains.checkout : status?.hosted_domains.portal) || url.username || url.password || url.port && url.port !== "443") throw new Error("Billing returned an invalid page.");
-      window.location.assign(url.href);
+      openHostedBillingPage(response.data?.url, plan ? status?.hosted_domains.checkout : status?.hosted_domains.portal, "Billing returned an invalid page.");
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Billing is temporarily unavailable."); await load().catch(() => {}); }
     finally { setBusy(false); }
   }
@@ -98,11 +97,7 @@ export default function BillingActions({ onRefresh, renderPlans }: {
       if (step === "quote") {
         setQuote(response.data);
       } else if (response.data?.payment_url) {
-        const url = new URL(response.data.payment_url);
-        if (url.protocol !== "https:" || url.hostname !== status?.hosted_domains.invoice || url.username || url.password || url.port && url.port !== "443") {
-          throw new Error("Billing returned an invalid payment page.");
-        }
-        window.location.assign(url.href);
+        openHostedBillingPage(response.data.payment_url, status?.hosted_domains.invoice, "Billing returned an invalid payment page.");
       } else {
         await refresh();
       }
@@ -153,7 +148,6 @@ export default function BillingActions({ onRefresh, renderPlans }: {
     <h2>Account billing</h2>
     {status.test_mode && <p className="lp-note">Test environment. No live payment is collected.</p>}
     {status.state === "review_required" || status.state === "past_due" ? <p role="status">Billing needs attention. Existing records and manual review remain available.</p> : null}
-    {status.portal_available && <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void action("portal")}>Manage billing</button>}
     <p className="lp-note">Monthly account subscription. No automatic overages. Add-ons cannot be purchased yet.</p>
     {error && <p role="alert">{error}</p>}
     {refreshNotice && <p role="status">{refreshNotice}</p>}

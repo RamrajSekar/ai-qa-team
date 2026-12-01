@@ -79,7 +79,7 @@ test('current plan follows the saved subscription after checkout returns',async 
  assert.equal(await page.getByRole('button',{name:/coming soon/i}).count(),0);
  assert.equal(calls.filter(c=>c.method==='POST').length,0);
 });
-test('account plans follow workspace appearance and open the configured portal',async t=>{
+test('account plans follow workspace appearance and Account Details opens the configured portal',async t=>{
  const {page,calls,setPlan}=await fixture(t,{portalAvailable:true});
  setPlan('team');
  await page.route('https://billing.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Fixture billing portal</h1>'}));
@@ -94,7 +94,9 @@ test('account plans follow workspace appearance and open the configured portal',
   assert.equal(await background(panel),color);
   assert.equal(await background(team),color);
  }
- await page.getByRole('button',{name:'Manage billing',exact:true}).click();
+ assert.equal(await page.getByRole('button',{name:'Manage billing',exact:true}).count(),0);
+ await page.getByRole('link',{name:'Back to account'}).click();
+ await page.getByRole('region',{name:'Subscription & usage'}).getByRole('button',{name:'Manage billing',exact:true}).click();
  await page.getByRole('heading',{name:'Fixture billing portal'}).waitFor();
  assert.equal(calls.filter(c=>c.path==='/account/billing/portal'&&c.method==='POST').length,1);
  assert.equal(calls.filter(c=>c.path==='/account/billing/checkout').length,0);
@@ -117,14 +119,14 @@ test('Team upgrade needs explicit confirmation and stays pending until Business 
  await page.getByRole('article',{name:'Business plan',exact:true}).getByText('CURRENT',{exact:true}).waitFor();
  assert.equal(await page.locator('.lp-pricing-featured').getAttribute('aria-label'),'Business plan');
 });
-test('the current paid tile opens cancellation while Account billing keeps Manage billing',async t=>{
+test('the current paid tile opens cancellation from Plans',async t=>{
  const {page,calls,setPlan}=await fixture(t,{portalAvailable:true,canCancel:true});
  setPlan('business');
  await page.route('https://billing.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Confirm cancellation fixture</h1>'}));
  await page.goto(base+'/settings/account/plans');
  const accountBilling=page.getByRole('region',{name:'Account billing'});
- await accountBilling.getByRole('button',{name:'Manage billing'}).waitFor();
- assert.equal(await accountBilling.getByRole('button',{name:/upgrade|cancel|checkout/i}).count(),0);
+ await accountBilling.waitFor();
+ assert.equal(await accountBilling.getByRole('button',{name:/upgrade|cancel|checkout|manage billing/i}).count(),0);
  assert.equal(await page.getByRole('article',{name:'Enterprise plan',exact:true}).getByRole('button').count(),0);
  await page.getByRole('article',{name:'Business plan',exact:true}).getByRole('button',{name:'Cancel subscription'}).click();
  await page.getByRole('heading',{name:'Confirm cancellation fixture'}).waitFor();
@@ -138,6 +140,7 @@ test('scheduled cancellation appears in Account Details and disables cancellatio
  await page.goto(base+'/settings/account');
  const updates=page.getByRole('region',{name:'Plan and usage updates'});
  await updates.getByRole('status').filter({hasText:'Cancellation scheduled for'}).waitFor();
+ await page.getByRole('button',{name:'Manage billing'}).waitFor();
  await page.getByText('Business',{exact:true}).waitFor();
  assert.equal(await page.getByRole('status').filter({hasText:'Your monthly subscription renews on'}).count(),0);
  await page.getByRole('link',{name:'View plans'}).click();
@@ -145,7 +148,7 @@ test('scheduled cancellation appears in Account Details and disables cancellatio
  await business.getByText('CURRENT',{exact:true}).waitFor();
  assert.equal(await business.getByRole('button',{name:'Cancel subscription'}).count(),0);
  assert.equal(await page.getByRole('status').filter({hasText:'Cancellation scheduled for'}).count(),0);
- await page.getByRole('button',{name:'Manage billing'}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Manage billing'}).count(),0);
 });
 test('an active monthly plan shows its renewal date under Account Details',async t=>{
  const {page,setPlan}=await fixture(t,{portalAvailable:true,renewsAt:1798666835});
