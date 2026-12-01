@@ -8,6 +8,7 @@ import { apiFetch } from "@/utils/api";
 import { useAuth } from "@/components/providers/AuthProvider";
 
 type Capacity = "users_limit" | "projects_limit" | "stories_limit" | "scenarios_limit" | "testcases_limit" | "managed_ai_credits_limit" | "byok_ai_requests_limit";
+type AccountPlan = "free" | "team" | "business";
 type Offer = { monthly_usd: number; availability: "available" | "planned" } & Record<Capacity, number>;
 type Catalog = {
   catalog_version: 2; stage: "EXPERIMENTAL"; currency: "USD"; billing_enabled: boolean;
@@ -39,6 +40,9 @@ function validCatalog(value:Catalog) {
 export default function Pricing({ workspace = false }: { workspace?: boolean }) {
   const { user } = useAuth();
   const signedIn = workspace || !!user;
+  const accountId = workspace ? user?.account_id : undefined;
+  const [subscription, setSubscription] = useState<{accountId: string; plan: AccountPlan} | null>(null);
+  const currentPlan = subscription?.accountId === accountId ? subscription?.plan : undefined;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
@@ -50,6 +54,17 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
     }).catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   }, [reload]);
+  useEffect(() => {
+    if (!accountId) return;
+    const controller = new AbortController();
+    apiFetch("/account/subscription", { cache: "no-store", signal: controller.signal }).then(response => {
+      const plan = response.data?.subscription?.plan;
+      if (!controller.signal.aborted && response.ok && (plan === "free" || plan === "team" || plan === "business")) {
+        setSubscription({accountId, plan});
+      }
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [accountId]);
   const price = (amount:number) => new Intl.NumberFormat("en-US", {style:"currency",currency:"USD",maximumFractionDigits:0}).format(amount);
   const count = (amount:number) => new Intl.NumberFormat("en-US").format(amount);
   function contact(plan:string) {
@@ -65,7 +80,11 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
         {(["free","team","business"] as const).map(key=>{
           const offer=catalog.offers[key];const name=key === "free" ? "Free" : key === "team" ? "Team" : "Business";
           return <article key={key} className={`lp-pricing-card ${key === "team" ? "lp-pricing-featured" : ""}`} aria-label={`${name} plan`}>
-            <div className="lp-pricing-card-head"><h2>{name}</h2>{key !== "free" && !catalog.billing_enabled && <span className="lp-plan-label">Early access</span>}</div>
+            <div className="lp-pricing-card-head">
+              <h2>{name}</h2>
+              {key === currentPlan ? <span className="lp-plan-label">CURRENT</span>
+                : key !== "free" && !catalog.billing_enabled && <span className="lp-plan-label">Early access</span>}
+            </div>
             <p className="lp-pricing-price">{price(offer.monthly_usd)}<small>per account / month</small></p>
             <p className="lp-pricing-summary">{key === "free" ? "Explore the full Test Design journey." : key === "team" ? "For small teams building shared coverage." : "More capacity for growing QA teams."}</p>
             <ul><li>{count(offer.users_limit)} users, including owner</li><li>{count(offer.projects_limit)} {offer.projects_limit === 1 ? "project" : "projects"}</li><li>{count(offer.testcases_limit)} saved test cases</li><li>{count(offer.managed_ai_credits_limit)} Managed requests / month</li><li>{count(offer.byok_ai_requests_limit)} BYOK requests / month</li></ul>

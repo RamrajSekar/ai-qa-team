@@ -29,7 +29,7 @@ async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,
  });
  const page=await context.newPage();page.setDefaultTimeout(30000);page.setDefaultNavigationTimeout(90000);
  const errors=[];page.on('pageerror',error=>errors.push(error.message));t.after(()=>assert.deepEqual(errors,[]));
- return {page,calls,setThreshold:value=>{threshold=value;}};
+ return {page,calls,setThreshold:value=>{threshold=value;},setPlan:plan=>{subscription.plan=plan;}};
 }
 test('usage notices persist on refresh and higher threshold remains visible',async t=>{
  const {page,calls,setThreshold}=await fixture(t);await page.goto(base+'/settings/account');
@@ -53,6 +53,18 @@ test('checkout is explicit and an uncertain retry keeps the same request identit
  const attempts=calls.filter(c=>c.path==='/account/billing/checkout');assert.equal(attempts.length,2);
  assert.match(attempts[0].body.request_id,/^[a-f0-9]{32}$/);assert.deepEqual(attempts[0].body,attempts[1].body);
  assert.equal(calls.filter(c=>c.method==='POST'&&c.path!=='/account/billing/checkout').length,0);
+});
+test('current plan follows the saved subscription after checkout returns',async t=>{
+ const {page,calls,setPlan}=await fixture(t);
+ const currentPlan=plan=>page.getByRole('article',{name:`${plan} plan`,exact:true}).getByText('CURRENT',{exact:true});
+ await page.goto(base+'/settings/account/plans?checkout=returned');
+ await currentPlan('Free').waitFor();
+ assert.equal(await currentPlan('Team').count(),0);
+ setPlan('team');
+ await page.reload();
+ await currentPlan('Team').waitFor();
+ assert.equal(await currentPlan('Free').count(),0);
+ assert.equal(calls.filter(c=>c.method==='POST').length,0);
 });
 test('saved pending checkout resumes its original identity',async t=>{
  const {page,calls}=await fixture(t,{pending:true});await page.goto(base+'/settings/account/plans');
