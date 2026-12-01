@@ -81,10 +81,12 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
       <div className="lp-pricing-grid">
         {(["free","team","business"] as const).map(key=>{
           const offer=catalog.offers[key];const name=key === "free" ? "Free" : key === "team" ? "Team" : "Business";
-          return <article key={key} className={`lp-pricing-card ${key === "team" ? "lp-pricing-featured" : ""}`} aria-label={`${name} plan`}>
+          const isCurrent = key === currentPlan;
+          const highlighted = workspace ? isCurrent : key === "team";
+          return <article key={key} className={highlighted ? "lp-pricing-card lp-pricing-featured" : "lp-pricing-card"} aria-label={`${name} plan`}>
             <div className="lp-pricing-card-head">
               <h2>{name}</h2>
-              {key === currentPlan ? <span className="lp-plan-label">CURRENT</span>
+              {isCurrent ? <span className="lp-plan-label">CURRENT</span>
                 : !workspace && key !== "free" && !catalog.billing_enabled && <span className="lp-plan-label">Early access</span>}
             </div>
             <p className="lp-pricing-price">{price(offer.monthly_usd)}<small>per account / month</small></p>

@@ -67,10 +67,12 @@ test('current plan follows the saved subscription after checkout returns',async 
  const currentPlan=plan=>page.getByRole('article',{name:`${plan} plan`,exact:true}).getByText('CURRENT',{exact:true});
  await page.goto(base+'/settings/account/plans?checkout=returned');
  await currentPlan('Free').waitFor();
+ assert.equal(await page.locator('.lp-pricing-featured').getAttribute('aria-label'),'Free plan');
  assert.equal(await currentPlan('Team').count(),0);
  setPlan('team');
  await page.reload();
  await currentPlan('Team').waitFor();
+ assert.equal(await page.locator('.lp-pricing-featured').getAttribute('aria-label'),'Team plan');
  assert.equal(await currentPlan('Free').count(),0);
  assert.equal(await page.getByRole('button',{name:/coming soon/i}).count(),0);
  assert.equal(calls.filter(c=>c.method==='POST').length,0);
@@ -110,6 +112,7 @@ test('Team upgrade needs explicit confirmation and stays pending until Business 
  setPlan('business');
  await page.getByRole('button',{name:'Refresh billing status'}).click();
  await page.getByRole('article',{name:'Business plan',exact:true}).getByText('CURRENT',{exact:true}).waitFor();
+ assert.equal(await page.locator('.lp-pricing-featured').getAttribute('aria-label'),'Business plan');
 });
 test('refresh after a rejected quote reports status without submitting another upgrade',async t=>{
  const {page,calls,setPlan}=await fixture(t,{canUpgrade:true,rejectQuote:true});
