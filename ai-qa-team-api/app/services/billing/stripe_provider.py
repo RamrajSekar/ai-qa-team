@@ -27,7 +27,7 @@ def hosted_url(value, host):
 
 class StripeProvider:
     name = "stripe"
-    hosted_domains = {"checkout": "checkout.stripe.com", "portal": "billing.stripe.com"}
+    hosted_domains = {"checkout": "checkout.stripe.com", "portal": "billing.stripe.com", "invoice": "invoice.stripe.com"}
 
     def __init__(self, *, client=None):
         self._client = client
@@ -112,6 +112,28 @@ class StripeProvider:
     async def subscription(self, subscription_id):
         return plain(await self.client.v1.subscriptions.retrieve_async(subscription_id))
 
+    async def invoice(self, invoice_id):
+        return plain(await self.client.v1.invoices.retrieve_async(invoice_id))
+
+    async def preview_upgrade(self, subscription_id, item_id, price_id, proration_date):
+        return plain(await self.client.v1.invoices.create_preview_async({
+            "subscription": subscription_id,
+            "subscription_details": {"items": [{"id": item_id, "price": price_id, "quantity": 1}],
+                "proration_date": proration_date, "proration_behavior": "always_invoice"},
+        }))
+
+    async def submit_upgrade(self, upgrade):
+        return plain(await self.client.v1.subscriptions.update_async(upgrade["subscription_id"], {
+            "items": [{"id": upgrade["item_id"], "price": upgrade["price_id"], "quantity": 1}],
+            "proration_date": upgrade["proration_date"], "proration_behavior": "always_invoice",
+            "payment_behavior": "pending_if_incomplete",
+        }, options={"idempotency_key": "account-upgrade:" + upgrade["quote_id"]}))
+
+    def upgrade_payment_url(self, invoice):
+        if invoice.get("status") == "open" and invoice.get("hosted_invoice_url"):
+            return hosted_url(invoice["hosted_invoice_url"], self.hosted_domains["invoice"])
+        return None
+
     async def paid_invoice(self, invoice_id):
         invoice = plain(await self.client.v1.invoices.retrieve_async(invoice_id))
         subscription_id = object_id(((invoice.get("parent") or {}).get("subscription_details") or {}).get("subscription"))
@@ -144,11 +166,15 @@ class StripeProvider:
         if not reference:
             raise HTTPException(400, "Invalid billing event.")
         if kind == "invoice.paid":
-            return [BillingEvent(identity, "paid", reference)]
+            upgrade = event.get("livemode") is False and event["data"]["object"].get("billing_reason") == "subscription_update"
+            action = "upgrade_paid" if upgrade else "paid"
+            return [BillingEvent(identity, action, reference)]
         if kind in ("customer.subscription.updated", "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed"):
             return [BillingEvent(identity, "subscription", reference)]
         if kind == "invoice.payment_failed":
             invoice = plain(await self.client.v1.invoices.retrieve_async(reference))
+            if invoice.get("livemode") is False and invoice.get("billing_reason") == "subscription_update":
+                return []
             subscription = object_id(((invoice.get("parent") or {}).get("subscription_details") or {}).get("subscription"))
             return [BillingEvent(identity, "subscription", subscription)] if subscription else []
         if kind in ("checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.expired"):

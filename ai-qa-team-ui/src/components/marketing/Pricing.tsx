@@ -42,6 +42,7 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
   const signedIn = workspace || !!user;
   const accountId = workspace ? user?.account_id : undefined;
   const [subscription, setSubscription] = useState<{accountId: string; plan: AccountPlan} | null>(null);
+  const [subscriptionReload, setSubscriptionReload] = useState(0);
   const currentPlan = subscription?.accountId === accountId ? subscription?.plan : undefined;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [error, setError] = useState(false);
@@ -64,7 +65,7 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
       }
     }).catch(() => {});
     return () => controller.abort();
-  }, [accountId]);
+  }, [accountId, subscriptionReload]);
   const price = (amount:number) => new Intl.NumberFormat("en-US", {style:"currency",currency:"USD",maximumFractionDigits:0}).format(amount);
   const count = (amount:number) => new Intl.NumberFormat("en-US").format(amount);
   function contact(plan:string) {
@@ -97,7 +98,7 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
         <article className="lp-pricing-card" aria-label="Enterprise plan"><div className="lp-pricing-card-head"><h2>Enterprise</h2><span className="lp-plan-label">Planned</span></div><p className="lp-pricing-price lp-pricing-custom">Custom<small>for agreed requirements</small></p><p className="lp-pricing-summary">Discuss larger teams and specialized needs.</p><ul><li>Agreed user and project capacity</li><li>Agreed AI allowances</li><li>Scope and support defined together</li></ul>{contact("Enterprise")}</article>
       </div>
     </>}
-    {workspace && <BillingActions />}
+    {workspace && <BillingActions onRefresh={() => setSubscriptionReload(value => value + 1)} />}
     {!error && catalog && <>
       <section className="lp-pricing-comparison" aria-labelledby="compare-plans"><h2 id="compare-plans">Compare capacity</h2><p className="lp-note">Shared across account projects. All test-case complexities use the same allowance.</p>
         <div className="lp-pricing-table-scroll" role="region" aria-label="Plan comparison; scroll for all plans" tabIndex={0}><table><thead><tr><th scope="col">Included capacity</th><th scope="col">Free</th><th scope="col">Team</th><th scope="col">Business</th><th scope="col">Enterprise</th></tr></thead><tbody>{rows.map(row=><tr key={row.key}><th scope="row">{row.label}</th>{(["free","team","business"] as const).map(key=><td key={key}>{count(catalog.offers[key][row.key])}</td>)}<td>Custom</td></tr>)}</tbody></table></div>

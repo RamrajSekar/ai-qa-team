@@ -6,6 +6,7 @@ from typing import Literal
 class FeatureFlags(BaseModel):
     managed_spend_guard: bool = False
     billing_checkout: bool = False
+    billing_plan_upgrades: bool = False
     jira_story_import: bool = False
     knowledge_ask: bool = False
     knowledge_uploads: bool = False

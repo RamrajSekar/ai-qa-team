@@ -5,16 +5,30 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { apiFetch } from "@/utils/api";
 
 interface BillingStatus {
-  hosted_domains: {checkout: string; portal: string};
+  hosted_domains: {checkout: string; portal: string; invoice?: string};
   checkout_available: boolean; portal_available: boolean; test_mode: boolean; state: string; paid_until?: number;
   pending?: {request_id: string; plan: "team" | "business"; state: string} | null;
+  upgrade_available?: boolean;
+  upgrade_pending?: "SUBMITTING" | "AWAITING_PAYMENT" | "UNKNOWN" | null;
+  cancel_at_period_end?: boolean;
 }
 
-export default function BillingActions() {
+interface UpgradeQuote {
+  quote_id: string;
+  amount_due: number;
+  monthly_cents: number;
+  renews_at: number;
+}
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const billingDate = (value: number) => new Date(value * 1000).toLocaleDateString();
+
+export default function BillingActions({ onRefresh }: { onRefresh?: () => void }) {
   const { user } = useAuth();
   const [status, setStatus] = useState<BillingStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [quote, setQuote] = useState<UpgradeQuote | null>(null);
   const [requests, setRequests] = useState<Partial<Record<"team" | "business", string>>>({});
   const admin = user?.account_role === "OWNER" || user?.account_role === "ADMIN";
   const read = useCallback((signal?: AbortSignal) => apiFetch("/account/billing", {cache: "no-store", signal}), []);
@@ -22,6 +36,10 @@ export default function BillingActions() {
     if (response.ok && response.data && typeof response.data.checkout_available === "boolean") setStatus(response.data);
   }, []);
   const load = useCallback(async () => applyStatus(await read()), [read, applyStatus]);
+  async function refresh() {
+    await load();
+    onRefresh?.();
+  }
   useEffect(() => { const controller = new AbortController(); void read(controller.signal).then(response => {if (!controller.signal.aborted) applyStatus(response);}).catch(() => {}); return () => controller.abort(); }, [read, applyStatus]);
   async function action(plan?: "team" | "business", resume?: string) {
     setBusy(true); setError("");
@@ -37,17 +55,61 @@ export default function BillingActions() {
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Billing is temporarily unavailable."); await load().catch(() => {}); }
     finally { setBusy(false); }
   }
-  if (!status || !admin || !status.checkout_available && !status.portal_available && !status.pending) return null;
+  async function runUpgrade(step: "quote" | "confirm" | "payment") {
+    setBusy(true);
+    setError("");
+    if (step !== "payment") setQuote(null);
+    try {
+      const response = await apiFetch(`/account/billing/upgrade/${step}`, { method: "POST", retry: true,
+        ...(step === "confirm" && quote ? { body: JSON.stringify({ quote_id: quote.quote_id }) } : {}) });
+      if (!response.ok) throw new Error(typeof response.data?.detail === "string" ? response.data.detail : "The upgrade could not be confirmed.");
+      if (step === "quote") {
+        setQuote(response.data);
+      } else if (response.data?.payment_url) {
+        const url = new URL(response.data.payment_url);
+        if (url.protocol !== "https:" || url.hostname !== status?.hosted_domains.invoice || url.username || url.password || url.port && url.port !== "443") {
+          throw new Error("Billing returned an invalid payment page.");
+        }
+        window.location.assign(url.href);
+      } else {
+        await refresh();
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The upgrade could not be confirmed.");
+      await load().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!status || !admin || !status.checkout_available && !status.portal_available && !status.pending
+    && !status.upgrade_available && !status.upgrade_pending && !status.cancel_at_period_end) return null;
   return <section className="lp-pricing-extras" aria-label="Account billing">
     <h2>Account billing</h2>
     {status.test_mode && <p className="lp-note">Test environment. No live payment is collected.</p>}
     {status.state === "review_required" || status.state === "past_due" ? <p role="status">Billing needs attention. Existing records and manual review remain available.</p> : null}
+    {status.cancel_at_period_end && status.state === "active" && status.paid_until &&
+      <p role="status">Cancellation is scheduled for {billingDate(status.paid_until)}. Your current plan stays active until then.</p>}
     <div className="repository-actions">
       {status.pending ? <button className="lp-button lp-secondary" disabled={busy} onClick={() => void action(status.pending!.plan, status.pending!.request_id)}>Resume saved checkout</button>
         : status.checkout_available && (["team", "business"] as const).map(plan => <button key={plan} className="lp-button lp-secondary" disabled={busy} onClick={() => void action(plan)}>{status.test_mode ? "Test " : "Choose "}{plan === "team" ? "Team" : "Business"} checkout</button>)}
       {status.portal_available && <button className="lp-button lp-secondary" disabled={busy} onClick={() => void action()}>Manage billing</button>}
+      {status.upgrade_available && !quote && <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void runUpgrade("quote")}>Review Business upgrade</button>}
     </div>
-    <p className="lp-note">Monthly account subscription. No automatic overages. Plan changes and extra purchases are not available here.</p>
-    {error && <div role="alert"><p>{error}</p><button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void load()}>Refresh billing status</button></div>}
+    {quote && <section aria-label="Business upgrade quote">
+      <p><strong>{usd.format(quote.amount_due / 100)} today</strong> for the remainder of this billing period.</p>
+      <p>Renews on {billingDate(quote.renews_at)} at {usd.format(quote.monthly_cents / 100)}/month. Business starts after Stripe confirms payment.</p>
+      <div className="repository-actions">
+        <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void runUpgrade("confirm")}>Confirm Business upgrade</button>
+        <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => setQuote(null)}>Back to billing</button>
+      </div>
+    </section>}
+    {status.upgrade_pending && <div>
+      <p role="status">{status.upgrade_pending === "UNKNOWN" ? "The saved upgrade requires billing review." : "The Business upgrade is pending. Team stays active until payment and the upgrade are confirmed."}</p>
+      {status.upgrade_pending === "AWAITING_PAYMENT" && <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void runUpgrade("payment")}>Check upgrade payment</button>}
+    </div>}
+    <p className="lp-note">Monthly account subscription. No automatic overages. Add-ons cannot be purchased yet.</p>
+    {error && <p role="alert">{error}</p>}
+    {(error || status.upgrade_pending) && <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void refresh().catch(() => setError("Billing status could not be refreshed."))}>Refresh billing status</button>}
   </section>;
 }
