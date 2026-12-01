@@ -55,7 +55,7 @@ export default function SubscriptionUsage({ subscription, experience, onRefresh 
 
     {experience && <UsageExperience experience={experience} onRefresh={onRefresh} />}
     {subscription.ai_allowance_version === 1 ? <section className={styles.group} aria-labelledby="ai-credit-title">
-      <h3 id="ai-credit-title">AI Usage</h3><p className={styles.description}>Usage is shared across the account. One request uses one unit; switching modes keeps both balances.</p>
+      <h3 id="ai-credit-title">AI Usage</h3><p className={styles.description}>1 unit per request. Managed and BYOK have separate account balances.</p>
       <AIPoolUsage usage={subscription.usage} limits={subscription.limits} />
       <p className={styles.note}>Browser-execution AI usage is excluded.</p>
     </section> : <section className={styles.ai} aria-labelledby="ai-credit-title">
