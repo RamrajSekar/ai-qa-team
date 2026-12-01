@@ -5,7 +5,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3128';let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});
 after(async()=>browser?.close());
-async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false}={}){
+async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false,rejectQuote=false}={}){
  const context=await browser.newContext();t.after(()=>context.close());
  await context.addCookies([{name:'access_token',value:'synthetic-billing-fixture',url:base}]);
  const user={_id:'fixture',email:'fixture@example.com',name:'Fixture',account_id:'ACC_fixture',account_role:role,onboarding:{onboarding_status:'completed'}};
@@ -28,6 +28,7 @@ async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,
   if(path==='/account/billing')json=status;
   if(path==='/account/billing/portal')json={url:'https://billing.stripe.com/p/session/test-fixture'};
   if(path==='/account/billing/upgrade/quote')json={quote_id:'b'.repeat(32),amount_due:5000,monthly_cents:14900,renews_at:1798675200};
+  if(path==='/account/billing/upgrade/quote'&&rejectQuote)return route.fulfill({headers,status:409,json:{detail:'The upgrade invoice requires billing review.'}});
   if(path==='/account/billing/upgrade/confirm'){
    status.upgrade_available=false;status.upgrade_pending='AWAITING_PAYMENT';json={payment_url:null};
   }
@@ -109,6 +110,16 @@ test('Team upgrade needs explicit confirmation and stays pending until Business 
  setPlan('business');
  await page.getByRole('button',{name:'Refresh billing status'}).click();
  await page.getByRole('article',{name:'Business plan',exact:true}).getByText('CURRENT',{exact:true}).waitFor();
+});
+test('refresh after a rejected quote reports status without submitting another upgrade',async t=>{
+ const {page,calls,setPlan}=await fixture(t,{canUpgrade:true,rejectQuote:true});
+ setPlan('team');
+ await page.goto(base+'/settings/account/plans');
+ await page.getByRole('button',{name:'Review Business upgrade'}).click();
+ await page.getByRole('alert').filter({hasText:'The upgrade invoice requires billing review.'}).waitFor();
+ await page.getByRole('button',{name:'Refresh billing status'}).click();
+ await page.getByRole('status').filter({hasText:'No billing request is pending.'}).waitFor();
+ assert.deepEqual(calls.filter(call=>call.method==='POST').map(call=>call.path),['/account/billing/upgrade/quote']);
 });
 test('saved pending checkout resumes its original identity',async t=>{
  const {page,calls}=await fixture(t,{pending:true});await page.goto(base+'/settings/account/plans');
