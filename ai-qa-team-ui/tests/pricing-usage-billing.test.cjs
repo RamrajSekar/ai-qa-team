@@ -5,13 +5,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3128';let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});
 after(async()=>browser?.close());
-async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false}={}){
+async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false}={}){
  const context=await browser.newContext();t.after(()=>context.close());
  await context.addCookies([{name:'access_token',value:'synthetic-billing-fixture',url:base}]);
  const user={_id:'fixture',email:'fixture@example.com',name:'Fixture',account_id:'ACC_fixture',account_role:role,onboarding:{onboarding_status:'completed'}};
  const calls=[],dismissed=new Set();let threshold=80;
  const subscription={plan:'free',status:'active',entitlement_version:2,ai_allowance_version:1,usage:{managed_ai_credits_used:40,byok_ai_requests_used:0,projects_used:1,stories_used:2,scenarios_used:3,testcases_used:1,team_members_used:0},limits:{managed_ai_credits_limit:50,byok_ai_requests_limit:50,projects_limit:1,stories_limit:5,scenarios_limit:10,testcases_limit:10,team_members_limit:2,testcases_basic_limit:null,testcases_medium_limit:null,testcases_advanced_limit:null}};
- const status={checkout_available:true,portal_available:false,test_mode:true,state:'unconfigured',hosted_domains:{checkout:'checkout.stripe.com',portal:'billing.stripe.com'},pending:pending?{request_id:'a'.repeat(32),plan:'team',state:'UNKNOWN'}:null};
+ const status={checkout_available:!portalAvailable,portal_available:portalAvailable,test_mode:true,state:'unconfigured',hosted_domains:{checkout:'checkout.stripe.com',portal:'billing.stripe.com'},pending:pending?{request_id:'a'.repeat(32),plan:'team',state:'UNKNOWN'}:null};
  await context.route('http://feature-api.test/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname,method=req.method();
   const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,OPTIONS'};
@@ -24,12 +24,13 @@ async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,
   if(path==='/account/subscription')json={billing_scope:'ACCOUNT',subscription:{...subscription,usage:{...subscription.usage,managed_ai_credits_used:threshold===80?40:50,scenarios_basic_used:1,scenarios_medium_used:2,scenarios_advanced_used:0,testcases_basic_used:1,testcases_medium_used:0,testcases_advanced_used:0}},experience:{period:{start:'2026-11-01T00:00:00Z',end:'2026-12-01T00:00:00Z',timezone:'UTC',projected:false},seats:{included:3,extra:0,purchasable:false},notices:dismissed.has('notice'+threshold)?[]:[{id:'notice'+threshold,metric:'managed_ai_credits',threshold,message:threshold===80?'Managed AI: at least 80% used.':'Managed AI limit reached. Manual work stays available.',used:threshold===80?40:50,limit:50}]}};
   if(path.startsWith('/account/usage/notices/')){dismissed.add(path.split('/')[4]);json={dismissed:true};}
   if(path==='/account/billing')json=status;
+  if(path==='/account/billing/portal')json={url:'https://billing.stripe.com/p/session/test-fixture'};
   if(path==='/account/billing/checkout')return route.fulfill({headers,status:unsafeRedirect?200:unauthorizedCheckout?401:502,json:unsafeRedirect?{url:'https://untrusted.example/checkout'}:{detail:'Synthetic uncertain checkout. Resume the saved request.'}});
   await route.fulfill({headers,json});
  });
  const page=await context.newPage();page.setDefaultTimeout(30000);page.setDefaultNavigationTimeout(90000);
  const errors=[];page.on('pageerror',error=>errors.push(error.message));t.after(()=>assert.deepEqual(errors,[]));
- return {page,calls,setThreshold:value=>{threshold=value;}};
+ return {page,calls,setThreshold:value=>{threshold=value;},setPlan:plan=>{subscription.plan=plan;}};
 }
 test('usage notices persist on refresh and higher threshold remains visible',async t=>{
  const {page,calls,setThreshold}=await fixture(t);await page.goto(base+'/settings/account');
@@ -53,6 +54,39 @@ test('checkout is explicit and an uncertain retry keeps the same request identit
  const attempts=calls.filter(c=>c.path==='/account/billing/checkout');assert.equal(attempts.length,2);
  assert.match(attempts[0].body.request_id,/^[a-f0-9]{32}$/);assert.deepEqual(attempts[0].body,attempts[1].body);
  assert.equal(calls.filter(c=>c.method==='POST'&&c.path!=='/account/billing/checkout').length,0);
+});
+test('current plan follows the saved subscription after checkout returns',async t=>{
+ const {page,calls,setPlan}=await fixture(t);
+ const currentPlan=plan=>page.getByRole('article',{name:`${plan} plan`,exact:true}).getByText('CURRENT',{exact:true});
+ await page.goto(base+'/settings/account/plans?checkout=returned');
+ await currentPlan('Free').waitFor();
+ assert.equal(await currentPlan('Team').count(),0);
+ setPlan('team');
+ await page.reload();
+ await currentPlan('Team').waitFor();
+ assert.equal(await currentPlan('Free').count(),0);
+ assert.equal(await page.getByRole('button',{name:/coming soon/i}).count(),0);
+ assert.equal(calls.filter(c=>c.method==='POST').length,0);
+});
+test('account plans follow workspace appearance and open the configured portal',async t=>{
+ const {page,calls,setPlan}=await fixture(t,{portalAvailable:true});
+ setPlan('team');
+ await page.route('https://billing.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Fixture billing portal</h1>'}));
+ await page.goto(base+'/settings/account/plans');
+ const panel=page.locator('.workspace-plans');
+ const team=page.getByRole('article',{name:'Team plan',exact:true});
+ const background=locator=>locator.evaluate(el=>getComputedStyle(el).backgroundColor);
+ for(const [label,mode,color] of [['Dark','dark','rgb(28, 32, 42)'],['Light','light','rgb(255, 255, 255)']]){
+  await page.getByRole('button',{name:'Account and appearance'}).click();
+  await page.getByRole('menuitemradio',{name:label,exact:true}).click();
+  await page.waitForFunction(theme=>document.documentElement.dataset.workspaceTheme===theme,mode);
+  assert.equal(await background(panel),color);
+  assert.equal(await background(team),color);
+ }
+ await page.getByRole('button',{name:'Manage billing',exact:true}).click();
+ await page.getByRole('heading',{name:'Fixture billing portal'}).waitFor();
+ assert.equal(calls.filter(c=>c.path==='/account/billing/portal'&&c.method==='POST').length,1);
+ assert.equal(calls.filter(c=>c.path==='/account/billing/checkout').length,0);
 });
 test('saved pending checkout resumes its original identity',async t=>{
  const {page,calls}=await fixture(t,{pending:true});await page.goto(base+'/settings/account/plans');
