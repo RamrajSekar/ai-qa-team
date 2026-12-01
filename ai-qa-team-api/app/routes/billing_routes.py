@@ -44,7 +44,10 @@ async def status(response: Response, user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
     async with billing_providers.active(provider_name) as provider:
         status = await BillingService(db, provider).status(account)
-        return status | await PlanUpgrades(db, provider).status(account)
+        status.update(await PlanUpgrades(db, provider).status(account))
+        if status["cancel_at"]:
+            status["upgrade_available"] = False
+        return status
 
 
 @router.post("/account/billing/checkout")

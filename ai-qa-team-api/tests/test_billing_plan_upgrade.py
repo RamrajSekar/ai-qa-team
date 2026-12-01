@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from stripe._util import convert_to_stripe_object
 
 from app.config import FeatureFlags
+from app.services.account_usage_experience import AccountUsageExperience
 from app.services.billing.service import timestamp
 from app.services.billing.stripe_provider import StripeProvider, plain
 from app.services.billing.upgrades import PlanUpgrades, proration
@@ -197,15 +198,41 @@ class PlanUpgradeTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_preserves_access_until_stripe_ends_the_subscription(self):
         self.account["subscription"]["plan"] = "business"
         self.service.billing.quota.transaction = self.service.quota.transaction
-        self.current["cancel_at_period_end"] = True
+        self.current["cancel_at_period_end"] = False
+        self.current["cancel_at"] = self.renews
         await self.service.billing.subscription_changed("evt_scheduled", "sub_fixture")
         scheduled = self.db["customer_accounts"].update_one.call_args.args[1]["$set"]
-        self.assertEqual(scheduled, {"billing.cancel_at_period_end": True})
+        self.assertEqual(scheduled, {"billing.cancel_at_period_end": False, "billing.cancel_at": self.renews})
         self.current["status"] = "canceled"
         await self.service.billing.subscription_changed("evt_ended", "sub_fixture")
         ended = self.db["customer_accounts"].update_one.call_args.args[1]["$set"]
         self.assertEqual(ended["subscription.plan"], "free")
+        self.assertIsNone(ended["billing.cancel_at"])
         self.assertNotIn("subscription.usage", ended)
+
+    async def test_sandbox_status_recovers_an_existing_schedule_without_another_webhook(self):
+        self.account["billing"]["provider_subscription_id"] = "sub_fixture"
+        self.current.update(cancel_at=self.renews, cancel_at_period_end=False)
+        with patch.object(settings.billing, "stripe_portal_configuration", "bpc_fixture"):
+            status = await self.service.billing.status(self.account)
+            self.assertEqual(status["cancel_at"], self.renews)
+            self.assertIsNone((await self.service.billing.subscription_timing(self.account))["renews_at"])
+            self.assertFalse(status["cancel_available"])
+            self.assertTrue(status["portal_available"])
+            self.current["customer"] = "cus_unrelated"
+            status = await self.service.billing.status(self.account)
+        self.assertIsNone(status["cancel_at"])
+        self.assertEqual((await self.service.billing.subscription_timing(self.account))["renews_at"], self.renews)
+        self.db["customer_accounts"].update_one.assert_not_awaited()
+
+    async def test_account_usage_exposes_subscription_timing_without_provider_identifiers(self):
+        self.account["billing"]["provider_subscription_id"] = "sub_fixture"
+        self.current.update(cancel_at=self.renews, cancel_at_period_end=False)
+        with patch("app.services.billing.registry.billing_providers.resolve", return_value=self.provider):
+            subscription, experience = await AccountUsageExperience(self.db).view(
+                self.account, self.user, self.account["subscription"])
+        self.assertEqual(subscription["plan"], "team")
+        self.assertEqual(experience["subscription_timing"], {"cancel_at": self.renews, "renews_at": None, "ended": False})
 
     async def test_cancellation_link_rechecks_the_subscription_customer(self):
         self.account["billing"]["provider_subscription_id"] = "sub_fixture"
