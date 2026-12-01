@@ -29,7 +29,7 @@ export default function PendingReviews({projectId}:{projectId:string}){
      {data.items.map(item=><tr className="border-t" key={`${item.type}:${item.id}`}><td className="p-3">{item.type}</td><td className="p-3"><strong>{item.title}</strong>{item.detail&&<p>{item.detail}</p>}</td><td className="p-3"><DesignBadge tone={item.status==="Blocked"||item.status==="Needs attention"?"warning":undefined}>{item.status}</DesignBadge></td><td className="p-3">{item.pending_with?.length?item.pending_with.join(", "):"No eligible reviewer"}</td><td className="p-3"><IconAction action="review" label="Review" href={item.href} /></td></tr>)}
     </tbody></table></div>:<p>{data.unavailable_types.length?"Review results are incomplete. Refresh to try again.":"No pending reviews on this page."}</p>}
     <nav className="flex flex-wrap items-center gap-3" aria-label="Review pages"><button className="workspace-button" disabled={!page} onClick={()=>setPage(p=>p-1)}>Previous reviews</button><span>Page {page+1}</span><button className="workspace-button" disabled={!data.has_more} onClick={()=>setPage(p=>p+1)}>Next reviews</button></nav>
-    <p className="text-xs">Pending with shows eligible reviewers. Up to 20 items per type, per page.</p>
+    <p className="text-xs">Up to 20 items per type, per page.</p>
    </>}
   </div>
  </section>;

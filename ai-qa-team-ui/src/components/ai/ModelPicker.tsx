@@ -25,6 +25,5 @@ export default function ModelPicker({ providerId, value, onChange }: { providerI
       <option value="__other">Other model</option>
     </select></label>
     {isCustom && <label>Custom model<input autoComplete="off" value={value} onChange={event => onChange(event.target.value)} /></label>}
-    <p className="ai-config-note">Test Connection checks access. Model support and availability may vary.</p>
   </div>;
 }
