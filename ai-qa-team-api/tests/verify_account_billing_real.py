@@ -11,7 +11,7 @@ from unittest.mock import patch
 import httpx
 from fastapi import FastAPI
 from bson import ObjectId
-from verify_customer_accounts_real import FixtureDB
+from verify_customer_accounts_real import FixtureDB, verified_fixture_signup
 from app.config import settings
 from app.db.connection import db
 from app.routes import auth_routes, account_routes, project_routes, project_team_routes, subscription_routes
@@ -52,7 +52,7 @@ async def main():
             async with session() as owner, session() as member, session() as other:
                 stage = "real_login_and_account_subscription"
                 payload = {"name": "Synthetic", "email": emails[0], "password": "Synthetic-billing-fixture-only-724!"}
-                assert (await owner.post('/auth/signup', json=payload)).status_code == 200
+                assert (await verified_fixture_signup(owner, payload)).status_code == 200
                 assert (await owner.post('/auth/login', json={key: payload[key] for key in ("email", "password")})).status_code == 200
                 account_id = (await owner.get('/account')).json()["account_id"]
                 assert (await owner.patch('/account', json={"name": "Synthetic Billing Customer"})).status_code == 200
@@ -65,7 +65,7 @@ async def main():
                 response = await owner.post('/account/invitations', json={"email": emails[1]}); assert response.status_code == 201
                 token = response.json()["token"]
                 payload.update({"email": emails[1], "invitation_token": token})
-                assert (await member.post('/auth/signup', json=payload)).status_code == 200
+                assert (await verified_fixture_signup(member, payload)).status_code == 200
                 assert (await owner.post(f'/projects/{project_id}/team', json={"email": emails[1], "role": "ADMIN"})).status_code == 200
                 owner_sub = (await owner.get('/auth/me?refresh_usage=false')).json()["user"]["subscription"]
                 member_sub = (await member.get('/auth/me?refresh_usage=false')).json()["user"]["subscription"]
@@ -74,7 +74,7 @@ async def main():
                 stage = "central_assignment_permissions_and_cross_account_denial"
                 assert (await member.post(f'/projects/{project_id}/team', json={"email": emails[0], "role": "ADMIN"})).status_code == 403
                 payload.pop("invitation_token"); payload["email"] = emails[2]
-                assert (await other.post('/auth/signup', json=payload)).status_code == 200
+                assert (await verified_fixture_signup(other, payload)).status_code == 200
                 assert (await other.get(f'/projects/{project_id}/team')).status_code == 404
                 fixture_project = "FIX_" + uuid4().hex
                 await database["projects"].insert_one({"project_id": fixture_project, "account_id": account_id, "name": "Assignment fixture", "created_by": emails[1], "agent_identities": {}, "created_at": "2026-11-12T00:00:00+00:00"})

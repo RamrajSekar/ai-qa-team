@@ -7,7 +7,7 @@ import asyncio
 from contextlib import ExitStack
 import json
 from uuid import uuid4
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
@@ -26,6 +26,18 @@ class FixtureDB:
         name = self.prefix + key
         self.names.add(name)
         return db[name]
+
+
+async def verified_fixture_signup(client, payload):
+    signup = {key: value for key, value in payload.items() if key != "password"}
+    with patch.object(auth_routes, "require_mail_configuration"), patch.object(auth_routes, "deliver_link", AsyncMock()) as deliver:
+        response = await client.post("/auth/signup", json=signup)
+        assert response.status_code == 202 and not response.cookies
+        token = deliver.await_args.args[2]
+    credentials = {"email": payload["email"], "password": payload["password"]}
+    response = await client.post("/auth/verify-email", json={"token": token, "password": credentials["password"]})
+    assert response.status_code == 200 and not response.cookies
+    return await client.post("/auth/login", json=credentials)
 
 
 async def main():
@@ -51,10 +63,10 @@ async def main():
             for router in (auth_routes.router, account_routes.router, project_routes.router, project_team_routes.router): app.include_router(router)
             def session(): return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost")
             async with session() as owner, session() as member, session() as other:
-                response = await owner.post('/auth/signup', json={"name": "Fixture Customer", "email": emails[0], "password": password})
+                response = await verified_fixture_signup(owner, {"name": "Fixture Customer", "email": emails[0], "password": password})
                 assert response.status_code == 200, "owner signup"
                 original_account = response.json()["user"]["account_id"]
-                assert response.cookies.get("access_token"), "signup cookie"
+                assert response.cookies.get("access_token"), "login cookie"
                 assert (await owner.patch('/account', json={"name": "Synthetic Customer One"})).status_code == 200
                 response = await owner.post('/projects', json={"name": "Synthetic module", "created_by": emails[0]})
                 assert response.status_code == 200, "project creation"
@@ -68,7 +80,7 @@ async def main():
                 assert invite.status_code == 201, "account invitation"
                 token = invite.json()["token"]
                 assert token not in str(await database["account_invitations"].find_one({"_id": emails[1]}))
-                response = await member.post('/auth/signup', json={"name": "Fixture Member", "email": emails[1], "password": password, "invitation_token": token})
+                response = await verified_fixture_signup(member, {"name": "Fixture Member", "email": emails[1], "password": password, "invitation_token": token})
                 assert response.status_code == 200, "invited signup"
                 assert response.json()["user"]["account_id"] == original_account
                 assert (await member.get('/projects')).json() == []
@@ -78,7 +90,7 @@ async def main():
                 assert response.status_code == 200, "project membership"
                 assert (await member.get(f'/projects/{project_id}')).status_code == 200
                 results["invitation_and_separate_project_membership"] = True
-                assert (await other.post('/auth/signup', json={"name": "Fixture Other", "email": emails[2], "password": password})).status_code == 200
+                assert (await verified_fixture_signup(other, {"name": "Fixture Other", "email": emails[2], "password": password})).status_code == 200
                 await database["project_memberships"].insert_one({"membership_id": "STALE", "project_id": project_id, "email": emails[2], "role": "ADMIN", "status": "ACTIVE"})
                 assert (await other.get(f'/projects/{project_id}')).status_code == 404
                 assert (await owner.post(f'/projects/{project_id}/team', json={"email": emails[2], "role": "TESTER"})).status_code == 409

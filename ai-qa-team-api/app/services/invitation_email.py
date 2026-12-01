@@ -11,22 +11,30 @@ from app.config import settings
 def require_configuration():
     if not settings.features.account_invitation_email:
         raise HTTPException(403, "Invitation email delivery is disabled.")
+    require_mail_configuration()
+
+
+def require_mail_configuration():
     if not all((settings.smtp_host, settings.smtp_username, settings.smtp_password, settings.smtp_from_email, settings.frontend_url)):
-        raise HTTPException(503, "Invitation email is not configured. Contact the platform administrator.")
+        raise HTTPException(503, "Email delivery is unavailable. Contact the platform administrator.")
     base = urlsplit(settings.frontend_url)
     if base.scheme not in ("http", "https") or not base.hostname or base.username or base.password or base.query or base.fragment:
-        raise HTTPException(503, "Invitation email web address is not configured correctly.")
+        raise HTTPException(503, "The email link origin is not configured correctly.")
     if settings.app_env.lower() == "production" and base.scheme != "https":
-        raise HTTPException(503, "Invitation email requires a secure web address.")
+        raise HTTPException(503, "Email links require a secure web address.")
 
 
 def _send(recipient, token, account_name):
+    link = settings.frontend_url.rstrip("/") + "/auth?mode=signup#invite=" + quote(token, safe="")
+    send_message(recipient, "Invitation to join AI QA Squad", f"You have been invited to join {account_name or 'your customer account'} on AI QA Squad.\n\nSign up with this email address using this seven-day invitation:\n{link}\n\nIf you did not expect this invitation, you can ignore it.")
+
+
+def send_message(recipient, subject, body):
     message = EmailMessage()
-    message["Subject"] = "Invitation to join AI QA Squad"
+    message["Subject"] = subject
     message["From"] = str(settings.smtp_from_email)
     message["To"] = recipient
-    link = settings.frontend_url.rstrip("/") + "/auth?mode=signup#invite=" + quote(token, safe="")
-    message.set_content(f"You have been invited to join {account_name or 'your customer account'} on AI QA Squad.\n\nSign up with this email address using this seven-day invitation:\n{link}\n\nIf you did not expect this invitation, you can ignore it.")
+    message.set_content(body)
     context = ssl.create_default_context()
     if settings.smtp_port == 465:
         connection = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=10, context=context)

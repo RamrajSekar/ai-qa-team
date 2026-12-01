@@ -60,6 +60,7 @@ async def init_indexes():
     add("ai_spend_reservations", [("owner", 1), ("state", 1), ("period", 1)])
     # Financial/admission receipts deliberately have no TTL.
     add("jira_import_previews", "expires_at", expireAfterSeconds=0)
+    add("auth_email_challenges", "expires_at", expireAfterSeconds=0)
 
     for collection in ("jira_oauth_flows", "jira_oauth_grants"):
         add(collection, "expires_at", expireAfterSeconds=0)

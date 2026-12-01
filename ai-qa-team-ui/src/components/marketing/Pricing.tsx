@@ -70,7 +70,9 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
   const price = (amount:number) => new Intl.NumberFormat("en-US", {style:"currency",currency:"USD",maximumFractionDigits:0}).format(amount);
   const count = (amount:number) => new Intl.NumberFormat("en-US").format(amount);
   function contact(plan:string) {
-    if (catalog?.billing_enabled && plan !== "Enterprise") return <Link className="lp-button lp-secondary" href={signedIn ? "/settings/account/plans" : "/auth?mode=signup"}>View account plans</Link>;
+    if (plan !== "Enterprise" && (signedIn || catalog?.billing_enabled || !catalog?.contact_url)) {
+      return <Link className="lp-button lp-secondary" href={signedIn ? "/settings/account/plans" : "/auth?mode=signup"}>{signedIn ? "View account plans" : "Sign up"}</Link>;
+    }
     if (workspace && !catalog?.contact_url) return null;
     return catalog?.contact_url ? <a className="lp-button lp-secondary" href={catalog.contact_url} aria-label={`Contact us about ${plan}`}>Contact us</a> : <button type="button" className="lp-button lp-secondary" disabled aria-label={`${plan} coming soon`}>Coming soon</button>;
   }
@@ -82,8 +84,7 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
         {(["free","team","business"] as const).map(key=>{
           const offer=catalog.offers[key];const name=key === "free" ? "Free" : key === "team" ? "Team" : "Business";
           const isCurrent = key === currentPlan;
-          const highlighted = workspace ? isCurrent : key === "team";
-          return <article key={key} className={highlighted ? "lp-pricing-card lp-pricing-featured" : "lp-pricing-card"} aria-label={`${name} plan`}>
+          return <article key={key} className={isCurrent ? "lp-pricing-card lp-pricing-featured" : "lp-pricing-card"} aria-label={`${name} plan`}>
             <div className="lp-pricing-card-head">
               <h2>{name}</h2>
               {isCurrent ? <span className="lp-plan-label">CURRENT</span>
@@ -105,7 +106,7 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
   return <section id="pricing" className="lp-section lp-container lp-pricing-v2">
     <p className="lp-eyebrow">Test Design pricing</p><h1>Plans for your QA team.</h1>
     <p className="lp-intro">Turn product knowledge and stories into reviewed scenarios and test cases.</p>
-    <p className="lp-note">{workspace ? "USD per account, billed monthly." : catalog?.billing_enabled ? "USD per account, billed monthly. Manage your subscription from your account." : "USD per account, billed monthly. Paid plans and add-ons are planned; online purchasing is not available yet."}</p>
+    <p className="lp-note">{workspace ? "USD per account, billed monthly." : catalog?.billing_enabled ? "USD per account, billed monthly. Manage your subscription from your account." : "USD per account, billed monthly. Live checkout is unavailable."}</p>
     {workspace
       ? <BillingActions renderPlans={renderPlans} onRefresh={() => setSubscriptionReload(value => value + 1)} />
       : renderPlans()}

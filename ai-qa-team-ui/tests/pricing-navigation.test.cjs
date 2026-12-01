@@ -22,6 +22,10 @@ test('signed-in public pricing shows workspace instead of sign in',async t=>{
  const link=page.getByRole('link',{name:'Open workspace',exact:true});await link.waitFor();
  assert.equal(await page.getByRole('link',{name:/sign in/i}).count(),0);
  assert.equal(await page.locator('a[href^="/auth"]').count(),0);
+ for(const plan of ['Team','Business']){
+  const tile=page.getByRole('article',{name:`${plan} plan`});
+  assert.equal(await tile.getByRole('link',{name:'View account plans',exact:true}).getAttribute('href'),'/settings/account/plans');
+ }
  await link.click();await page.waitForURL('**/dashboard');
 });
 test('anonymous pricing retains sign in and signup navigation',async t=>{
