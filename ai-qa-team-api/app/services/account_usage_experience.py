@@ -67,6 +67,12 @@ class AccountUsageExperience:
         sub, experience = usage_experience(account["_id"], subscription)
         from app.services.billing.access import consumption_allowed
         experience["billing_attention"] = not consumption_allowed(account)
+        billing = account.get("billing", {})
+        if billing.get("provider") == "stripe" and billing.get("status") in ("active", "ended"):
+            from app.services.billing.registry import billing_providers
+            from app.services.billing.service import BillingService
+            async with billing_providers.active("stripe") as provider:
+                experience["subscription_timing"] = await BillingService(self.db, provider).subscription_timing(account)
         identifiers = [notice["id"] for notice in experience["notices"]]
         if identifiers:
             rows = await self.db["account_usage_notice_dismissals"].find({"account_id": account["_id"],

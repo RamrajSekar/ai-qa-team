@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import type { PlanTileAction } from "@/components/account/BillingActions";
 const BillingActions = dynamic(() => import("@/components/account/BillingActions"), {ssr:false});
 import { apiFetch } from "@/utils/api";
 import { useAuth } from "@/components/providers/AuthProvider";
@@ -42,6 +43,7 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
   const signedIn = workspace || !!user;
   const accountId = workspace ? user?.account_id : undefined;
   const [subscription, setSubscription] = useState<{accountId: string; plan: AccountPlan} | null>(null);
+  const [subscriptionReload, setSubscriptionReload] = useState(0);
   const currentPlan = subscription?.accountId === accountId ? subscription?.plan : undefined;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [error, setError] = useState(false);
@@ -64,7 +66,7 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
       }
     }).catch(() => {});
     return () => controller.abort();
-  }, [accountId]);
+  }, [accountId, subscriptionReload]);
   const price = (amount:number) => new Intl.NumberFormat("en-US", {style:"currency",currency:"USD",maximumFractionDigits:0}).format(amount);
   const count = (amount:number) => new Intl.NumberFormat("en-US").format(amount);
   function contact(plan:string) {
@@ -72,18 +74,19 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
     if (workspace && !catalog?.contact_url) return null;
     return catalog?.contact_url ? <a className="lp-button lp-secondary" href={catalog.contact_url} aria-label={`Contact us about ${plan}`}>Contact us</a> : <button type="button" className="lp-button lp-secondary" disabled aria-label={`${plan} coming soon`}>Coming soon</button>;
   }
-  return <section id="pricing" className="lp-section lp-container lp-pricing-v2">
-    <p className="lp-eyebrow">Test Design pricing</p><h1>Plans for your QA team.</h1>
-    <p className="lp-intro">Turn product knowledge and stories into reviewed scenarios and test cases.</p>
-    <p className="lp-note">{workspace ? "USD per account, billed monthly." : catalog?.billing_enabled ? "USD per account, billed monthly. Manage your subscription from your account." : "USD per account, billed monthly. Paid plans and add-ons are planned; online purchasing is not available yet."}</p>
-    {error ? <div role="alert" className="lp-pricing-state"><p>Pricing details are temporarily unavailable.</p><button className="lp-button lp-secondary" onClick={() => {setError(false);setReload(value => value + 1);}}>Try again</button></div> : !catalog ? <p role="status">Loading pricing details...</p> : <>
+  function renderPlans(action?: PlanTileAction) {
+    if (error) return <div role="alert" className="lp-pricing-state"><p>Pricing details are temporarily unavailable.</p><button className="lp-button lp-secondary" onClick={() => {setError(false);setReload(value => value + 1);}}>Try again</button></div>;
+    if (!catalog) return <p role="status">Loading pricing details...</p>;
+    return (
       <div className="lp-pricing-grid">
         {(["free","team","business"] as const).map(key=>{
           const offer=catalog.offers[key];const name=key === "free" ? "Free" : key === "team" ? "Team" : "Business";
-          return <article key={key} className={`lp-pricing-card ${key === "team" ? "lp-pricing-featured" : ""}`} aria-label={`${name} plan`}>
+          const isCurrent = key === currentPlan;
+          const highlighted = workspace ? isCurrent : key === "team";
+          return <article key={key} className={highlighted ? "lp-pricing-card lp-pricing-featured" : "lp-pricing-card"} aria-label={`${name} plan`}>
             <div className="lp-pricing-card-head">
               <h2>{name}</h2>
-              {key === currentPlan ? <span className="lp-plan-label">CURRENT</span>
+              {isCurrent ? <span className="lp-plan-label">CURRENT</span>
                 : !workspace && key !== "free" && !catalog.billing_enabled && <span className="lp-plan-label">Early access</span>}
             </div>
             <p className="lp-pricing-price">{price(offer.monthly_usd)}<small>per account / month</small></p>
@@ -92,12 +95,20 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
             {!workspace && (key === "free"
               ? <Link className="lp-button lp-secondary" href={signedIn ? "/settings/account" : "/auth?mode=signup"}>{signedIn ? "Open account" : "Get started"}</Link>
               : contact(name))}
+            {key !== "free" && action?.(key, isCurrent)}
           </article>;
         })}
         <article className="lp-pricing-card" aria-label="Enterprise plan"><div className="lp-pricing-card-head"><h2>Enterprise</h2><span className="lp-plan-label">Planned</span></div><p className="lp-pricing-price lp-pricing-custom">Custom<small>for agreed requirements</small></p><p className="lp-pricing-summary">Discuss larger teams and specialized needs.</p><ul><li>Agreed user and project capacity</li><li>Agreed AI allowances</li><li>Scope and support defined together</li></ul>{contact("Enterprise")}</article>
       </div>
-    </>}
-    {workspace && <BillingActions />}
+    );
+  }
+  return <section id="pricing" className="lp-section lp-container lp-pricing-v2">
+    <p className="lp-eyebrow">Test Design pricing</p><h1>Plans for your QA team.</h1>
+    <p className="lp-intro">Turn product knowledge and stories into reviewed scenarios and test cases.</p>
+    <p className="lp-note">{workspace ? "USD per account, billed monthly." : catalog?.billing_enabled ? "USD per account, billed monthly. Manage your subscription from your account." : "USD per account, billed monthly. Paid plans and add-ons are planned; online purchasing is not available yet."}</p>
+    {workspace
+      ? <BillingActions renderPlans={renderPlans} onRefresh={() => setSubscriptionReload(value => value + 1)} />
+      : renderPlans()}
     {!error && catalog && <>
       <section className="lp-pricing-comparison" aria-labelledby="compare-plans"><h2 id="compare-plans">Compare capacity</h2><p className="lp-note">Shared across account projects. All test-case complexities use the same allowance.</p>
         <div className="lp-pricing-table-scroll" role="region" aria-label="Plan comparison; scroll for all plans" tabIndex={0}><table><thead><tr><th scope="col">Included capacity</th><th scope="col">Free</th><th scope="col">Team</th><th scope="col">Business</th><th scope="col">Enterprise</th></tr></thead><tbody>{rows.map(row=><tr key={row.key}><th scope="row">{row.label}</th>{(["free","team","business"] as const).map(key=><td key={key}>{count(catalog.offers[key][row.key])}</td>)}<td>Custom</td></tr>)}</tbody></table></div>
