@@ -147,6 +147,18 @@ class PlanUpgradeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             proration(invoice, self.operation)
 
+    async def test_stripe_invoice_item_prorations_are_bound_to_the_subscription(self):
+        await self.service.quote(self.account, self.user)
+        invoice = self.invoice(self.operation["proration_date"])
+        line = invoice["lines"]["data"][0]
+        line.update(quantity=None, quantity_decimal="1.000", parent={
+            "type": "invoice_item_details", "invoice_item_details": {
+                "proration": True, "subscription": self.operation["subscription_id"]}})
+        self.assertEqual(proration(invoice, self.operation, preview=True), 5000)
+        line["parent"]["invoice_item_details"]["subscription"] = "sub_other"
+        with self.assertRaisesRegex(HTTPException, "subscription line ownership"):
+            proration(invoice, self.operation, preview=True)
+
     async def test_cancellation_preserves_access_until_stripe_ends_the_subscription(self):
         self.account["subscription"]["plan"] = "business"
         self.service.billing.quota.transaction = self.service.quota.transaction

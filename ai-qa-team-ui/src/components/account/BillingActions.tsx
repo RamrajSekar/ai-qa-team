@@ -27,22 +27,47 @@ export default function BillingActions({ onRefresh }: { onRefresh?: () => void }
   const { user } = useAuth();
   const [status, setStatus] = useState<BillingStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNotice, setRefreshNotice] = useState("");
   const [error, setError] = useState("");
   const [quote, setQuote] = useState<UpgradeQuote | null>(null);
   const [requests, setRequests] = useState<Partial<Record<"team" | "business", string>>>({});
   const admin = user?.account_role === "OWNER" || user?.account_role === "ADMIN";
   const read = useCallback((signal?: AbortSignal) => apiFetch("/account/billing", {cache: "no-store", signal}), []);
   const applyStatus = useCallback((response: Awaited<ReturnType<typeof apiFetch>>) => {
-    if (response.ok && response.data && typeof response.data.checkout_available === "boolean") setStatus(response.data);
+    if (!response.ok || !response.data || typeof response.data.checkout_available !== "boolean") return null;
+    const next: BillingStatus = response.data;
+    setStatus(next);
+    return next;
   }, []);
   const load = useCallback(async () => applyStatus(await read()), [read, applyStatus]);
   async function refresh() {
-    await load();
+    const next = await load();
+    if (!next) throw new Error("Billing status could not be refreshed.");
     onRefresh?.();
+    return next;
+  }
+  async function refreshBillingStatus() {
+    setRefreshing(true);
+    setBusy(true);
+    setRefreshNotice("");
+    try {
+      const next = await refresh();
+      setError("");
+      setRefreshNotice(next.upgrade_pending || next.pending
+        ? "Billing status refreshed."
+        : "Billing status refreshed. No billing request is pending.");
+    } catch {
+      setError("Billing status could not be refreshed. Try again.");
+    } finally {
+      setRefreshing(false);
+      setBusy(false);
+    }
   }
   useEffect(() => { const controller = new AbortController(); void read(controller.signal).then(response => {if (!controller.signal.aborted) applyStatus(response);}).catch(() => {}); return () => controller.abort(); }, [read, applyStatus]);
   async function action(plan?: "team" | "business", resume?: string) {
     setBusy(true); setError("");
+    setRefreshNotice("");
     const requestId = plan ? resume || requests[plan] || crypto.randomUUID().replaceAll("-", "") : undefined;
     if (plan && requestId) setRequests(current => ({...current, [plan]: requestId}));
     try {
@@ -58,6 +83,7 @@ export default function BillingActions({ onRefresh }: { onRefresh?: () => void }
   async function runUpgrade(step: "quote" | "confirm" | "payment") {
     setBusy(true);
     setError("");
+    setRefreshNotice("");
     if (step !== "payment") setQuote(null);
     try {
       const response = await apiFetch(`/account/billing/upgrade/${step}`, { method: "POST", retry: true,
@@ -110,6 +136,7 @@ export default function BillingActions({ onRefresh }: { onRefresh?: () => void }
     </div>}
     <p className="lp-note">Monthly account subscription. No automatic overages. Add-ons cannot be purchased yet.</p>
     {error && <p role="alert">{error}</p>}
-    {(error || status.upgrade_pending) && <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void refresh().catch(() => setError("Billing status could not be refreshed."))}>Refresh billing status</button>}
+    {refreshNotice && <p role="status">{refreshNotice}</p>}
+    {(error || status.upgrade_pending) && <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void refreshBillingStatus()}>{refreshing ? "Refreshing billing status…" : "Refresh billing status"}</button>}
   </section>;
 }

@@ -1,5 +1,7 @@
 """Sandbox-only, quoted Team-to-Business subscription updates."""
 from datetime import datetime, timezone
+import logging
+import re
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -13,6 +15,13 @@ from app.services.resource_quota import ResourceQuota, fingerprint
 
 QUOTE_SECONDS = 300
 IN_FLIGHT = ("SUBMITTING", "AWAITING_PAYMENT", "UNKNOWN")
+logger = logging.getLogger(__name__)
+
+
+def reject_invoice(check, *, preview):
+    # Record only the failed check, never the provider payload or customer data.
+    logger.warning("Stripe upgrade %s rejected: %s", "quote" if preview else "invoice", check)
+    raise HTTPException(409, f"The upgrade invoice requires billing review ({check}).")
 
 
 def provider_id(value):
@@ -36,28 +45,44 @@ def proration(invoice, upgrade, *, preview=False):
     renewal = 0
     for line in lines.get("data", []):
         price = provider_id(((line.get("pricing") or {}).get("price_details") or {}).get("price"))
-        details = (line.get("parent") or {}).get("subscription_item_details") or {}
+        parent = line.get("parent") or {}
+        details = parent.get("subscription_item_details") or parent.get("invoice_item_details") or {}
+        subscription = provider_id(details.get("subscription"))
+        item = provider_id(details.get("subscription_item"))
+        if (subscription not in (None, upgrade["subscription_id"]) or item not in (None, upgrade["item_id"])
+                or parent.get("invoice_item_details") and not parent.get("subscription_item_details")
+                and subscription != upgrade["subscription_id"]):
+            reject_invoice("subscription line ownership", preview=preview)
         period = line.get("period") or {}
         amount = line.get("amount")
+        quantity = line.get("quantity")
+        decimal_quantity = line.get("quantity_decimal")
+        one_unit = (type(quantity) is int and quantity == 1 and decimal_quantity is None
+            or (quantity is None or type(quantity) is int and quantity == 1)
+            and isinstance(decimal_quantity, str) and re.fullmatch(r"1(?:\.0+)?", decimal_quantity))
+        if not one_unit or type(amount) is not int:
+            reject_invoice("line quantity or amount", preview=preview)
         if (preview and not renewal and details.get("proration") is False and price == upgrade["price_id"]
-                and type(amount) is int and amount == upgrade["monthly_cents"] and line.get("quantity") == 1
+                and amount == upgrade["monthly_cents"]
                 and period.get("start") == upgrade["renews_at"] and (period.get("end") or 0) > upgrade["renews_at"]):
             renewal = amount
             continue
-        if (price in amounts or not details.get("proration") or line.get("quantity") != 1
-                or period.get("start") != upgrade["proration_date"] or period.get("end") != upgrade["renews_at"]
-                or not isinstance(amount, int) or isinstance(amount, bool)):
-            raise HTTPException(409, "The upgrade invoice requires billing review.")
+        if price not in (upgrade["old_price_id"], upgrade["price_id"]) or price in amounts or details.get("proration") is not True:
+            reject_invoice("unexpected invoice lines", preview=preview)
+        if period.get("start") != upgrade["proration_date"] or period.get("end") != upgrade["renews_at"]:
+            reject_invoice("proration dates", preview=preview)
         amounts[price] = amount
     total = sum(amounts.values())
-    if (lines.get("has_more") or set(amounts) != {upgrade["old_price_id"], upgrade["price_id"]}
-            or amounts[upgrade["old_price_id"]] > 0 or amounts[upgrade["price_id"]] <= 0
-            or invoice.get("currency") != "usd" or invoice.get("livemode") is not False
-            or provider_id(invoice.get("customer")) != upgrade["customer_id"]
-            or not 50 <= total <= upgrade["monthly_cents"] - upgrade["old_monthly_cents"]
-            or invoice.get("subtotal") != total + renewal
-            or invoice.get("total") != total + renewal or invoice.get("amount_due") != total + renewal):
-        raise HTTPException(409, "The upgrade invoice requires billing review.")
+    if lines.get("has_more") or set(amounts) != {upgrade["old_price_id"], upgrade["price_id"]}:
+        reject_invoice("missing or extra proration lines", preview=preview)
+    if (invoice.get("currency") != "usd" or invoice.get("livemode") is not False
+            or provider_id(invoice.get("customer")) != upgrade["customer_id"]):
+        reject_invoice("invoice customer, currency or environment", preview=preview)
+    if (amounts[upgrade["old_price_id"]] > 0 or amounts[upgrade["price_id"]] <= 0
+            or not 50 <= total <= upgrade["monthly_cents"] - upgrade["old_monthly_cents"]):
+        reject_invoice("prorated charge outside supported bounds", preview=preview)
+    if any(invoice.get(field) != total + renewal for field in ("subtotal", "total", "amount_due")):
+        reject_invoice("invoice totals differ from the proration", preview=preview)
     return total
 
 
