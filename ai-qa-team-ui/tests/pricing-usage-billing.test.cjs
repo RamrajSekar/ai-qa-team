@@ -79,24 +79,49 @@ test('current plan follows the saved subscription after checkout returns',async 
  assert.equal(await page.getByRole('button',{name:/coming soon/i}).count(),0);
  assert.equal(calls.filter(c=>c.method==='POST').length,0);
 });
-test('account plans follow workspace appearance and Account Details opens the configured portal',async t=>{
- const {page,calls,setPlan}=await fixture(t,{portalAvailable:true});
+test('account pages share button colors in both themes and Account Details opens the configured portal',async t=>{
+ const {page,calls,setPlan}=await fixture(t,{portalAvailable:true,canUpgrade:true});
  setPlan('team');
  await page.route('https://billing.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Fixture billing portal</h1>'}));
  await page.goto(base+'/settings/account/plans');
  const panel=page.locator('.workspace-plans');
  const team=page.getByRole('article',{name:'Team plan',exact:true});
  const background=locator=>locator.evaluate(el=>getComputedStyle(el).backgroundColor);
+ const buttonColors=locator=>locator.evaluate(el=>{
+  const style=getComputedStyle(el);
+  return [style.backgroundColor,style.color,style.borderTopColor];
+ });
+ const back=page.getByRole('link',{name:'Back to account'});
+ const subscription=page.getByRole('region',{name:'Subscription & usage'});
+ const viewPlans=subscription.getByRole('link',{name:'View plans'});
+ const manage=subscription.getByRole('button',{name:'Manage billing',exact:true});
  for(const [label,mode,color] of [['Dark','dark','rgb(28, 32, 42)'],['Light','light','rgb(255, 255, 255)']]){
   await page.getByRole('button',{name:'Account and appearance'}).click();
   await page.getByRole('menuitemradio',{name:label,exact:true}).click();
   await page.waitForFunction(theme=>document.documentElement.dataset.workspaceTheme===theme,mode);
   assert.equal(await background(panel),color);
   assert.equal(await background(team),color);
+  const primary=await buttonColors(page.getByRole('button',{name:'Review Business upgrade'}));
+  const secondary=await buttonColors(back);
+  assert.deepEqual(primary,['rgb(105, 69, 182)','rgb(255, 255, 255)','rgb(105, 69, 182)']);
+  assert.notDeepEqual(primary,secondary);
+  assert.equal(await page.getByRole('button',{name:'Manage billing',exact:true}).count(),0);
+  await back.click();
+  await page.mouse.move(0,0);
+  assert.deepEqual(await buttonColors(manage),primary);
+  assert.deepEqual(await buttonColors(viewPlans),secondary);
+  await viewPlans.click();
  }
- assert.equal(await page.getByRole('button',{name:'Manage billing',exact:true}).count(),0);
- await page.getByRole('link',{name:'Back to account'}).click();
- await page.getByRole('region',{name:'Subscription & usage'}).getByRole('button',{name:'Manage billing',exact:true}).click();
+ await back.click();
+ const settings=page.getByRole('navigation',{name:'Account settings'});
+ const detailsLink=settings.getByRole('link',{name:'Account details'});
+ const teamLink=settings.getByRole('link',{name:'Team & project access'});
+ assert.equal(await detailsLink.getAttribute('aria-current'),'page');
+ await teamLink.click();
+ await page.getByRole('heading',{name:'Account team'}).waitFor();
+ assert.equal(await teamLink.getAttribute('aria-current'),'page');
+ await detailsLink.click();
+ await manage.click();
  await page.getByRole('heading',{name:'Fixture billing portal'}).waitFor();
  assert.equal(calls.filter(c=>c.path==='/account/billing/portal'&&c.method==='POST').length,1);
  assert.equal(calls.filter(c=>c.path==='/account/billing/checkout').length,0);

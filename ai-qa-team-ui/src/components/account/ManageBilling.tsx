@@ -45,7 +45,7 @@ export default function ManageBilling() {
   }
 
   return <div className={styles.billingAction}>
-    <button type="button" className="workspace-button" disabled={busy} onClick={() => void manageBilling()}>Manage billing</button>
+    <button type="button" className="workspace-button workspace-primary" disabled={busy} onClick={() => void manageBilling()}>Manage billing</button>
     {error && <p role="alert" className={styles.warning}>{error}</p>}
   </div>;
 }
