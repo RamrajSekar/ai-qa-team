@@ -5,14 +5,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3128';let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});
 after(async()=>browser?.close());
-async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false,rejectQuote=false}={}){
+async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false,rejectQuote=false,canCancel=false}={}){
  const context=await browser.newContext();t.after(()=>context.close());
  await context.addCookies([{name:'access_token',value:'synthetic-billing-fixture',url:base}]);
  const user={_id:'fixture',email:'fixture@example.com',name:'Fixture',account_id:'ACC_fixture',account_role:role,onboarding:{onboarding_status:'completed'}};
  const calls=[],dismissed=new Set();let threshold=80;
  const subscription={plan:'free',status:'active',entitlement_version:2,ai_allowance_version:1,usage:{managed_ai_credits_used:40,byok_ai_requests_used:0,projects_used:1,stories_used:2,scenarios_used:3,testcases_used:1,team_members_used:0},limits:{managed_ai_credits_limit:50,byok_ai_requests_limit:50,projects_limit:1,stories_limit:5,scenarios_limit:10,testcases_limit:10,team_members_limit:2,testcases_basic_limit:null,testcases_medium_limit:null,testcases_advanced_limit:null}};
  const status={checkout_available:!portalAvailable&&!canUpgrade,portal_available:portalAvailable,test_mode:true,state:'unconfigured',
-  upgrade_available:canUpgrade,upgrade_pending:null,hosted_domains:{checkout:'checkout.stripe.com',portal:'billing.stripe.com',invoice:'invoice.stripe.com'},
+  upgrade_available:canUpgrade,upgrade_pending:null,cancel_available:canCancel,hosted_domains:{checkout:'checkout.stripe.com',portal:'billing.stripe.com',invoice:'invoice.stripe.com'},
   pending:pending?{request_id:'a'.repeat(32),plan:'team',state:'UNKNOWN'}:null};
  await context.route('http://feature-api.test/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname,method=req.method();
@@ -27,6 +27,7 @@ async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,
   if(path.startsWith('/account/usage/notices/')){dismissed.add(path.split('/')[4]);json={dismissed:true};}
   if(path==='/account/billing')json=status;
   if(path==='/account/billing/portal')json={url:'https://billing.stripe.com/p/session/test-fixture'};
+  if(path==='/account/billing/portal/cancel')json={url:'https://billing.stripe.com/p/session/cancel-fixture'};
   if(path==='/account/billing/upgrade/quote')json={quote_id:'b'.repeat(32),amount_due:5000,monthly_cents:14900,renews_at:1798675200};
   if(path==='/account/billing/upgrade/quote'&&rejectQuote)return route.fulfill({headers,status:409,json:{detail:'The upgrade invoice requires billing review.'}});
   if(path==='/account/billing/upgrade/confirm'){
@@ -54,7 +55,7 @@ test('usage notices persist on refresh and higher threshold remains visible',asy
 });
 test('checkout is explicit and an uncertain retry keeps the same request identity',async t=>{
  const {page,calls}=await fixture(t);await page.goto(base+'/settings/account/plans?checkout=returned');
- const choose=page.getByRole('button',{name:'Test Team checkout',exact:true});await choose.waitFor();
+ const choose=page.getByRole('article',{name:'Team plan',exact:true}).getByRole('button',{name:'Test Team checkout',exact:true});await choose.waitFor();
  assert.equal(calls.filter(c=>c.method==='POST').length,0);
  await choose.click();await page.getByRole('alert').filter({hasText:/Synthetic uncertain/}).waitFor();
  await choose.click();await page.getByRole('alert').filter({hasText:/Synthetic uncertain/}).waitFor();
@@ -101,8 +102,9 @@ test('Team upgrade needs explicit confirmation and stays pending until Business 
  const {page,calls,setPlan}=await fixture(t,{canUpgrade:true});
  setPlan('team');
  await page.goto(base+'/settings/account/plans');
- await page.getByRole('button',{name:'Review Business upgrade'}).click();
- const quote=page.getByRole('region',{name:'Business upgrade quote'});
+ const business=page.getByRole('article',{name:'Business plan',exact:true});
+ await business.getByRole('button',{name:'Review Business upgrade'}).click();
+ const quote=business.getByRole('region',{name:'Business upgrade quote'});
  await quote.getByText('$50.00 today',{exact:true}).waitFor();
  assert.equal(calls.filter(c=>c.path.endsWith('/confirm')).length,0);
  await quote.getByRole('button',{name:'Confirm Business upgrade'}).click();
@@ -113,6 +115,21 @@ test('Team upgrade needs explicit confirmation and stays pending until Business 
  await page.getByRole('button',{name:'Refresh billing status'}).click();
  await page.getByRole('article',{name:'Business plan',exact:true}).getByText('CURRENT',{exact:true}).waitFor();
  assert.equal(await page.locator('.lp-pricing-featured').getAttribute('aria-label'),'Business plan');
+});
+test('the current paid tile opens cancellation while Account billing keeps Manage billing',async t=>{
+ const {page,calls,setPlan}=await fixture(t,{portalAvailable:true,canCancel:true});
+ setPlan('business');
+ await page.route('https://billing.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Confirm cancellation fixture</h1>'}));
+ await page.goto(base+'/settings/account/plans');
+ const accountBilling=page.getByRole('region',{name:'Account billing'});
+ await accountBilling.getByRole('button',{name:'Manage billing'}).waitFor();
+ assert.equal(await accountBilling.getByRole('button',{name:/upgrade|cancel|checkout/i}).count(),0);
+ assert.equal(await page.getByRole('article',{name:'Enterprise plan',exact:true}).getByRole('button').count(),0);
+ await page.getByRole('article',{name:'Business plan',exact:true}).getByRole('button',{name:'Cancel subscription'}).click();
+ await page.getByRole('heading',{name:'Confirm cancellation fixture'}).waitFor();
+ const attempt=calls.find(c=>c.path==='/account/billing/portal/cancel');
+ assert.equal(attempt.method,'POST');
+ assert.equal(attempt.body,null);
 });
 test('refresh after a rejected quote reports status without submitting another upgrade',async t=>{
  const {page,calls,setPlan}=await fixture(t,{canUpgrade:true,rejectQuote:true});

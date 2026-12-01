@@ -30,6 +30,29 @@ class BillingService:
     async def fence(self, identity, session):
         await self.db["billing_event_fences"].update_one({"_id": identity}, {"$inc": {"revision": 1}}, upsert=True, session=session)
 
+    def portal_available(self, billing):
+        return bool(billing.get("customer_id") and settings.billing.stripe_portal_configuration
+            and billing.get("provider") == self.provider.name)
+
+    def can_cancel(self, account):
+        billing = account.get("billing", {})
+        return bool(self.portal_available(billing) and account.get("subscription", {}).get("plan") in ("team", "business")
+            and billing.get("subscription_id") and billing.get("provider_subscription_id")
+            and billing.get("status") == "active" and not billing.get("cancel_at_period_end")
+            and billing.get("livemode") is (settings.billing.mode == "live"))
+
+    async def cancellation_portal(self, account):
+        if not self.can_cancel(account):
+            raise HTTPException(409, "This subscription is unavailable for cancellation. Refresh billing status.")
+        billing = account["billing"]
+        subscription_id = billing["provider_subscription_id"]
+        current = await self.provider.subscription(subscription_id)
+        if (current.get("id") != subscription_id or current.get("customer") != billing["customer_id"]
+                or current.get("livemode") is not billing["livemode"] or current.get("status") != "active"
+                or current.get("cancel_at_period_end") or current.get("cancel_at") or current.get("pending_update")):
+            raise HTTPException(409, "The Stripe subscription changed. Refresh billing status.")
+        return await self.provider.portal(billing["customer_id"], cancel_subscription=subscription_id)
+
     async def status(self, account):
         available = False
         try:
@@ -44,7 +67,8 @@ class BillingService:
         operation = await self.db["billing_checkout_operations"].find_one({"_id": billing.get("checkout_operation"), "account_id": account["_id"]}) if billing.get("checkout_operation") else None
         return {"checkout_available": available, "test_mode": settings.billing.mode == "test",
             "hosted_domains": self.provider.hosted_domains,
-            "portal_available": bool(billing.get("customer_id") and settings.billing.stripe_portal_configuration and billing.get("provider") == self.provider.name),
+            "portal_available": self.portal_available(billing),
+            "cancel_available": self.can_cancel(account),
             "state": billing.get("status", "unconfigured"), "paid_until": billing.get("paid_until"),
             "pending": {"request_id": operation["request_id"], "plan": operation["plan"], "state": operation["state"]} if operation else None}
 
