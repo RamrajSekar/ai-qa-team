@@ -69,7 +69,10 @@ export default function AccountSettings({ team = false }: { team?: boolean }) {
   return <div className="design-page">
     <header><p className="workspace-eyebrow">Customer workspace</p><h1>{team ? "Account team" : "Account"}</h1><p className="workspace-description">Manage your account, team and project access.</p></header>
     {error && <div role="alert" className="repository-error">{error}{account&&<button className="workspace-button" disabled={busy||loading} onClick={()=>void action(load)}>Reload account</button>}</div>}
-    <nav className="repository-actions" aria-label="Account settings"><Link className="workspace-button" href="/settings/account">Account details</Link><Link className="workspace-button" href="/settings/account/team">Team & project access</Link></nav>
+    <nav className="repository-actions account-settings-nav" aria-label="Account settings">
+      <Link className="workspace-button" href="/settings/account" aria-current={!team ? "page" : undefined}>Account details</Link>
+      <Link className="workspace-button" href="/settings/account/team" aria-current={team ? "page" : undefined}>Team & project access</Link>
+    </nav>
     {!account && loading ? <p role="status">Loading account…</p> : !account ? <button className="workspace-button" disabled={busy} onClick={() => void action(load)}>Reload account</button> : <>
       {!team && <section className="space-y-4"><h2>Customer details</h2><p className="workspace-metadata">Your account role: {account.current_user_role}</p>
         <div className="account-name-field"><span className="workspace-metadata">Account name</span>

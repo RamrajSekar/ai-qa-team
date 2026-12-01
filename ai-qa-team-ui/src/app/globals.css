@@ -327,6 +327,9 @@ html[data-workspace-theme] [data-slot="dialog-close"] { background: transparent;
   font-size: 13px; font-weight: 600; line-height: 1.4; box-shadow: var(--ws-shadow); text-align: center;
 }
 .workspace-shell .workspace-button:hover, html[data-workspace-theme] [data-slot="dialog-content"] .workspace-button:hover { background: var(--ws-soft); }
+.workspace-shell .account-settings-nav .workspace-button[aria-current="page"] {
+  background: var(--ws-accent-soft); color: var(--ws-accent); border-color: var(--ws-accent);
+}
 .workspace-shell .workspace-primary, html[data-workspace-theme] [data-slot="dialog-content"] .workspace-primary,
 html[data-workspace-theme] [data-slot="button"][data-variant="default"] { background: #6945b6; border-color: #6945b6; color: white; }
 .workspace-shell .workspace-primary:hover, html[data-workspace-theme] [data-slot="dialog-content"] .workspace-primary:hover { background: #57369c; }
