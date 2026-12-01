@@ -63,12 +63,27 @@ async def checkout(payload: CheckoutRequest, response: Response, user=Depends(ge
 @router.post("/account/billing/portal")
 async def portal(response: Response, user=Depends(get_current_user)):
     account = await scoped(user, admin=True)
+    return await portal_result(account, response)
+
+
+@router.post("/account/billing/portal/cancel")
+async def cancellation_portal(response: Response, user=Depends(get_current_user)):
+    account = await scoped(user, admin=True)
+    return await portal_result(account, response, cancel=True)
+
+
+async def portal_result(account, response, *, cancel=False):
     billing = account.get("billing", {})
     if not billing.get("customer_id") or not billing.get("provider"):
         raise HTTPException(409, "No provider subscription is linked to this account.")
     response.headers["Cache-Control"] = "private, no-store"
     try:
         async with billing_providers.active(billing["provider"]) as provider:
+            if cancel:
+                status = await PlanUpgrades(db, provider).status(account)
+                if status["upgrade_pending"]:
+                    raise HTTPException(409, "Review the pending upgrade before canceling.")
+                return {"url": await BillingService(db, provider).cancellation_portal(account)}
             return {"url": await provider.portal(billing["customer_id"])}
     except HTTPException:
         raise

@@ -206,3 +206,16 @@ class PlanUpgradeTests(unittest.IsolatedAsyncioTestCase):
         ended = self.db["customer_accounts"].update_one.call_args.args[1]["$set"]
         self.assertEqual(ended["subscription.plan"], "free")
         self.assertNotIn("subscription.usage", ended)
+
+    async def test_cancellation_link_rechecks_the_subscription_customer(self):
+        self.account["billing"]["provider_subscription_id"] = "sub_fixture"
+        self.provider.portal = AsyncMock(return_value="https://billing.stripe.com/p/session/fixture")
+        with patch.object(settings.billing, "stripe_portal_configuration", "bpc_fixture"):
+            self.current["customer"] = "cus_other"
+            with self.assertRaises(HTTPException):
+                await self.service.billing.cancellation_portal(self.account)
+            self.provider.portal.assert_not_awaited()
+            self.current["customer"] = "cus_fixture"
+            self.assertTrue(self.service.billing.can_cancel(self.account))
+            await self.service.billing.cancellation_portal(self.account)
+        self.provider.portal.assert_awaited_once_with("cus_fixture", cancel_subscription="sub_fixture")

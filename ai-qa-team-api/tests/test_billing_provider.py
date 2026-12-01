@@ -77,6 +77,19 @@ class BillingProviderTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException): await provider.portal("cus_fixture")
         self.assertEqual(create.await_count, 1)
 
+    async def test_cancel_portal_opens_stripe_confirmation_for_the_linked_subscription(self):
+        retrieve = AsyncMock(return_value={"active": True, "features": {"subscription_update": {"enabled": False},
+            "subscription_cancel": {"enabled": True, "mode": "at_period_end"}}})
+        create = AsyncMock(return_value=SimpleNamespace(url="https://billing.stripe.com/p/session/fixture"))
+        provider = StripeProvider(client=SimpleNamespace(v1=SimpleNamespace(billing_portal=SimpleNamespace(
+            configurations=SimpleNamespace(retrieve_async=retrieve), sessions=SimpleNamespace(create_async=create)))))
+        await provider.portal("cus_fixture", cancel_subscription="sub_fixture")
+        params = create.call_args.args[0]
+        self.assertEqual(params["customer"], "cus_fixture")
+        self.assertEqual(params["flow_data"], {"type": "subscription_cancel",
+            "subscription_cancel": {"subscription": "sub_fixture"},
+            "after_completion": {"type": "redirect", "redirect": {"return_url": params["return_url"]}}})
+
     async def test_paid_invoice_handles_current_api_and_rejects_proration(self):
         invoice = {"status": "paid", "customer": "cus_fixture", "parent": {"subscription_details": {"subscription": "sub_fixture"}},
             "lines": {"data": [{"quantity": 1, "pricing": {"price_details": {"price": "price_fixture"}},

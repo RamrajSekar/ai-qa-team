@@ -87,11 +87,14 @@ class StripeProvider:
                 or features.get("subscription_cancel", {}).get("mode") != "at_period_end"):
             raise HTTPException(503, "Billing portal policy requires review.")
 
-    async def portal(self, customer_id):
+    async def portal(self, customer_id, *, cancel_subscription=None):
         await self.portal_policy()
-        session = await self.client.v1.billing_portal.sessions.create_async({"customer": customer_id,
-            "configuration": settings.billing.stripe_portal_configuration,
-            "return_url": str(settings.billing.app_origin).rstrip("/") + "/settings/account/plans"})
+        return_url = str(settings.billing.app_origin).rstrip("/") + "/settings/account/plans"
+        params = {"customer": customer_id, "configuration": settings.billing.stripe_portal_configuration, "return_url": return_url}
+        if cancel_subscription:
+            params["flow_data"] = {"type": "subscription_cancel", "subscription_cancel": {"subscription": cancel_subscription},
+                "after_completion": {"type": "redirect", "redirect": {"return_url": return_url}}}
+        session = await self.client.v1.billing_portal.sessions.create_async(params)
         return hosted_url(session.url, "billing.stripe.com")
 
     def verify_event(self, payload, signature):
