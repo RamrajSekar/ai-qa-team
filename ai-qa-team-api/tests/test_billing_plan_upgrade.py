@@ -1,16 +1,18 @@
 """Exercise the quote, pending payment and signed-event application boundaries."""
 from collections import defaultdict
 from copy import deepcopy
+from decimal import Decimal
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
 from test_billing_provider import settings
 from fastapi import HTTPException
+from stripe._util import convert_to_stripe_object
 
 from app.config import FeatureFlags
 from app.services.billing.service import timestamp
-from app.services.billing.stripe_provider import StripeProvider
+from app.services.billing.stripe_provider import StripeProvider, plain
 from app.services.billing.upgrades import PlanUpgrades, proration
 from app.services.resource_quota import fingerprint
 
@@ -158,6 +160,21 @@ class PlanUpgradeTests(unittest.IsolatedAsyncioTestCase):
         line["parent"]["invoice_item_details"]["subscription"] = "sub_other"
         with self.assertRaisesRegex(HTTPException, "subscription line ownership"):
             proration(invoice, self.operation, preview=True)
+
+    async def test_stripe_sdk_decodes_precise_quantities_before_validation(self):
+        await self.service.quote(self.account, self.user)
+        invoice = self.invoice(self.operation["proration_date"], "paid")
+        invoice["object"] = "invoice"
+        invoice["lines"]["object"] = "list"
+        for line in invoice["lines"]["data"]:
+            line.update(object="line_item", quantity_decimal="1.000")
+        decoded = plain(convert_to_stripe_object(invoice))
+        self.assertIsInstance(decoded["lines"]["data"][0]["quantity_decimal"], Decimal)
+        self.assertEqual(proration(decoded, self.operation, preview=True), 5000)
+        self.assertEqual(self.service.invoice_matches(decoded, self.operation), 5000)
+        decoded["lines"]["data"][0]["quantity_decimal"] = Decimal("1.1")
+        with self.assertRaisesRegex(HTTPException, "line quantity or amount"):
+            proration(decoded, self.operation, preview=True)
 
     async def test_cancellation_preserves_access_until_stripe_ends_the_subscription(self):
         self.account["subscription"]["plan"] = "business"

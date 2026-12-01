@@ -1,5 +1,6 @@
 """Sandbox-only, quoted Team-to-Business subscription updates."""
 from datetime import datetime, timezone
+from decimal import Decimal
 import logging
 import re
 from uuid import uuid4
@@ -39,6 +40,18 @@ def can_upgrade(account):
         and type(paid_until) is int and paid_until > timestamp() and not billing.get("cancel_at_period_end"))
 
 
+def is_single_unit(line):
+    quantity = line.get("quantity")
+    if quantity is not None and (type(quantity) is not int or quantity != 1):
+        return False
+    precise = line.get("quantity_decimal")
+    if precise is None:
+        return quantity == 1
+    if isinstance(precise, Decimal):
+        return precise.is_finite() and precise == 1
+    return isinstance(precise, str) and re.fullmatch(r"1(?:\.0+)?", precise) is not None
+
+
 def proration(invoice, upgrade, *, preview=False):
     lines = invoice.get("lines") or {}
     amounts = {}
@@ -55,12 +68,7 @@ def proration(invoice, upgrade, *, preview=False):
             reject_invoice("subscription line ownership", preview=preview)
         period = line.get("period") or {}
         amount = line.get("amount")
-        quantity = line.get("quantity")
-        decimal_quantity = line.get("quantity_decimal")
-        one_unit = (type(quantity) is int and quantity == 1 and decimal_quantity is None
-            or (quantity is None or type(quantity) is int and quantity == 1)
-            and isinstance(decimal_quantity, str) and re.fullmatch(r"1(?:\.0+)?", decimal_quantity))
-        if not one_unit or type(amount) is not int:
+        if not is_single_unit(line) or type(amount) is not int:
             reject_invoice("line quantity or amount", preview=preview)
         if (preview and not renewal and details.get("proration") is False and price == upgrade["price_id"]
                 and amount == upgrade["monthly_cents"]
