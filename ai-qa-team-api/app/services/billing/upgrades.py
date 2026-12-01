@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from app.config import settings
 from app.services.account_entitlements import entitlement_limits
 from app.services.billing.configuration import require_configuration
-from app.services.billing.service import BillingService, timestamp
+from app.services.billing.service import BillingService, scheduled_cancel_date, timestamp
 from app.services.resource_quota import ResourceQuota, fingerprint
 
 
@@ -37,7 +37,7 @@ def can_upgrade(account):
         and subscription.get("entitlement_version") == 2 and subscription.get("ai_allowance_version") == 1
         and billing.get("provider") == "stripe" and billing.get("status") == "active"
         and billing.get("livemode") is False and billing.get("subscription_id")
-        and type(paid_until) is int and paid_until > timestamp() and not billing.get("cancel_at_period_end"))
+        and type(paid_until) is int and paid_until > timestamp() and not scheduled_cancel_date(billing))
 
 
 def is_single_unit(line):

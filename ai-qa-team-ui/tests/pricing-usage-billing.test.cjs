@@ -5,13 +5,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3128';let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});
 after(async()=>browser?.close());
-async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false,rejectQuote=false,canCancel=false}={}){
+async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false,rejectQuote=false,canCancel=false,cancelAt=null,ended=false,renewsAt=null}={}){
  const context=await browser.newContext();t.after(()=>context.close());
  await context.addCookies([{name:'access_token',value:'synthetic-billing-fixture',url:base}]);
  const user={_id:'fixture',email:'fixture@example.com',name:'Fixture',account_id:'ACC_fixture',account_role:role,onboarding:{onboarding_status:'completed'}};
  const calls=[],dismissed=new Set();let threshold=80;
  const subscription={plan:'free',status:'active',entitlement_version:2,ai_allowance_version:1,usage:{managed_ai_credits_used:40,byok_ai_requests_used:0,projects_used:1,stories_used:2,scenarios_used:3,testcases_used:1,team_members_used:0},limits:{managed_ai_credits_limit:50,byok_ai_requests_limit:50,projects_limit:1,stories_limit:5,scenarios_limit:10,testcases_limit:10,team_members_limit:2,testcases_basic_limit:null,testcases_medium_limit:null,testcases_advanced_limit:null}};
- const status={checkout_available:!portalAvailable&&!canUpgrade,portal_available:portalAvailable,test_mode:true,state:'unconfigured',
+ const status={checkout_available:!portalAvailable&&!canUpgrade,portal_available:portalAvailable,test_mode:true,state:ended?'ended':cancelAt||renewsAt?'active':'unconfigured',
+  cancel_at:cancelAt,cancel_at_period_end:false,paid_until:renewsAt,
   upgrade_available:canUpgrade,upgrade_pending:null,cancel_available:canCancel,hosted_domains:{checkout:'checkout.stripe.com',portal:'billing.stripe.com',invoice:'invoice.stripe.com'},
   pending:pending?{request_id:'a'.repeat(32),plan:'team',state:'UNKNOWN'}:null};
  await context.route('http://feature-api.test/**',async route=>{
@@ -23,7 +24,7 @@ async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,
   if(path==='/features')json={customer_accounts:true,account_subscriptions:true,separate_ai_allowances:true};
   if(path==='/auth/pricing')json=require('./pricing-catalog-fixture.cjs')();
   if(path==='/account')json={account_id:'ACC_fixture',name:'Fixture',current_user_role:role,setup_status:'COMPLETE'};
-  if(path==='/account/subscription')json={billing_scope:'ACCOUNT',subscription:{...subscription,usage:{...subscription.usage,managed_ai_credits_used:threshold===80?40:50,scenarios_basic_used:1,scenarios_medium_used:2,scenarios_advanced_used:0,testcases_basic_used:1,testcases_medium_used:0,testcases_advanced_used:0}},experience:{period:{start:'2026-11-01T00:00:00Z',end:'2026-12-01T00:00:00Z',timezone:'UTC',projected:false},seats:{included:3,extra:0,purchasable:false},notices:dismissed.has('notice'+threshold)?[]:[{id:'notice'+threshold,metric:'managed_ai_credits',threshold,message:threshold===80?'Managed AI: at least 80% used.':'Managed AI limit reached. Manual work stays available.',used:threshold===80?40:50,limit:50}]}};
+  if(path==='/account/subscription')json={billing_scope:'ACCOUNT',subscription:{...subscription,usage:{...subscription.usage,managed_ai_credits_used:threshold===80?40:50,scenarios_basic_used:1,scenarios_medium_used:2,scenarios_advanced_used:0,testcases_basic_used:1,testcases_medium_used:0,testcases_advanced_used:0}},experience:{period:{start:'2026-11-01T00:00:00Z',end:'2026-12-01T00:00:00Z',timezone:'UTC',projected:false},seats:{included:3,extra:0,purchasable:false},subscription_timing:{cancel_at:cancelAt,renews_at:cancelAt?null:renewsAt,ended},notices:dismissed.has('notice'+threshold)?[]:[{id:'notice'+threshold,metric:'managed_ai_credits',threshold,message:threshold===80?'Managed AI: at least 80% used.':'Managed AI limit reached. Manual work stays available.',used:threshold===80?40:50,limit:50}]}};
   if(path.startsWith('/account/usage/notices/')){dismissed.add(path.split('/')[4]);json={dismissed:true};}
   if(path==='/account/billing')json=status;
   if(path==='/account/billing/portal')json={url:'https://billing.stripe.com/p/session/test-fixture'};
@@ -130,6 +131,36 @@ test('the current paid tile opens cancellation while Account billing keeps Manag
  const attempt=calls.find(c=>c.path==='/account/billing/portal/cancel');
  assert.equal(attempt.method,'POST');
  assert.equal(attempt.body,null);
+});
+test('scheduled cancellation appears in Account Details and disables cancellation on Plans',async t=>{
+ const {page,setPlan}=await fixture(t,{portalAvailable:true,canCancel:true,cancelAt:1798666835,renewsAt:1798666835});
+ setPlan('business');
+ await page.goto(base+'/settings/account');
+ const updates=page.getByRole('region',{name:'Plan and usage updates'});
+ await updates.getByRole('status').filter({hasText:'Cancellation scheduled for'}).waitFor();
+ await page.getByText('Business',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('status').filter({hasText:'Your monthly subscription renews on'}).count(),0);
+ await page.getByRole('link',{name:'View plans'}).click();
+ const business=page.getByRole('article',{name:'Business plan',exact:true});
+ await business.getByText('CURRENT',{exact:true}).waitFor();
+ assert.equal(await business.getByRole('button',{name:'Cancel subscription'}).count(),0);
+ assert.equal(await page.getByRole('status').filter({hasText:'Cancellation scheduled for'}).count(),0);
+ await page.getByRole('button',{name:'Manage billing'}).waitFor();
+});
+test('an active monthly plan shows its renewal date under Account Details',async t=>{
+ const {page,setPlan}=await fixture(t,{portalAvailable:true,renewsAt:1798666835});
+ await page.emulateMedia({colorScheme:'dark'});
+ setPlan('team');
+ await page.goto(base+'/settings/account');
+ await page.getByRole('region',{name:'Plan and usage updates'}).getByRole('status').filter({hasText:'Your monthly subscription renews on'}).waitFor();
+ await page.getByText('Team',{exact:true}).waitFor();
+});
+test('an ended subscription shows the Free plan and a cancellation notice',async t=>{
+ const {page}=await fixture(t,{ended:true});
+ await page.goto(base+'/settings/account');
+ await page.getByRole('status').filter({hasText:'Your paid subscription ended.'}).waitFor();
+ await page.getByText('Free',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Cancel subscription'}).count(),0);
 });
 test('refresh after a rejected quote reports status without submitting another upgrade',async t=>{
  const {page,calls,setPlan}=await fixture(t,{canUpgrade:true,rejectQuote:true});

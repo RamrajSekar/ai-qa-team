@@ -21,6 +21,16 @@ def timestamp():
     return int(datetime.now(timezone.utc).timestamp())
 
 
+def scheduled_cancel_date(billing):
+    cancel_at = billing.get("cancel_at")
+    if type(cancel_at) is int and cancel_at > 0:
+        return cancel_at
+    paid_until = billing.get("paid_until")
+    if billing.get("cancel_at_period_end") is True and type(paid_until) is int and paid_until > 0:
+        return paid_until
+    return None
+
+
 class BillingService:
     def __init__(self, database, provider):
         self.db = database
@@ -38,7 +48,7 @@ class BillingService:
         billing = account.get("billing", {})
         return bool(self.portal_available(billing) and account.get("subscription", {}).get("plan") in ("team", "business")
             and billing.get("subscription_id") and billing.get("provider_subscription_id")
-            and billing.get("status") == "active" and not billing.get("cancel_at_period_end")
+            and billing.get("status") == "active" and not scheduled_cancel_date(billing)
             and billing.get("livemode") is (settings.billing.mode == "live"))
 
     async def cancellation_portal(self, account):
@@ -53,6 +63,27 @@ class BillingService:
             raise HTTPException(409, "The Stripe subscription changed. Refresh billing status.")
         return await self.provider.portal(billing["customer_id"], cancel_subscription=subscription_id)
 
+    async def subscription_timing(self, account):
+        billing = account.get("billing", {})
+        cancel_at = scheduled_cancel_date(billing) if billing.get("status") == "active" else None
+        if (not cancel_at and "cancel_at" not in billing and settings.billing.mode == "test"
+                and billing.get("livemode") is False and billing.get("status") == "active"
+                and billing.get("provider") == self.provider.name and billing.get("provider_subscription_id")
+                and billing.get("customer_id")):
+            # Recover notices for sandbox subscriptions whose update preceded the date projection.
+            try:
+                subscription = await self.provider.subscription(billing["provider_subscription_id"])
+            except Exception:
+                subscription = {}
+            if (subscription.get("id") == billing["provider_subscription_id"]
+                    and subscription.get("customer") == billing["customer_id"] and subscription.get("livemode") is False
+                    and subscription.get("status") == "active"):
+                cancel_at = scheduled_cancel_date({**subscription, "paid_until": billing.get("paid_until")})
+        paid_until = billing.get("paid_until")
+        renews_at = paid_until if (billing.get("status") == "active" and cancel_at is None
+            and type(paid_until) is int and paid_until > timestamp()) else None
+        return {"cancel_at": cancel_at, "renews_at": renews_at, "ended": billing.get("status") == "ended"}
+
     async def status(self, account):
         available = False
         try:
@@ -64,11 +95,13 @@ class BillingService:
         except HTTPException:
             pass
         billing = account.get("billing", {})
+        timing = await self.subscription_timing(account)
         operation = await self.db["billing_checkout_operations"].find_one({"_id": billing.get("checkout_operation"), "account_id": account["_id"]}) if billing.get("checkout_operation") else None
         return {"checkout_available": available, "test_mode": settings.billing.mode == "test",
             "hosted_domains": self.provider.hosted_domains,
             "portal_available": self.portal_available(billing),
-            "cancel_available": self.can_cancel(account),
+            "cancel_available": self.can_cancel(account) and timing["cancel_at"] is None,
+            "cancel_at": timing["cancel_at"],
             "state": billing.get("status", "unconfigured"), "paid_until": billing.get("paid_until"),
             "pending": {"request_id": operation["request_id"], "plan": operation["plan"], "state": operation["state"]} if operation else None}
 
@@ -188,8 +221,8 @@ class BillingService:
                 "provider_subscription_id": invoice.subscription_id, "livemode": invoice.livemode, "status": "active",
                 "paid_until": max(prior.get("paid_until", 0), invoice.paid_until), "latest_paid_invoice": invoice.invoice_id,
                 "managed_spend_required": True}
-            if prior.get("subscription_id") == binding_id and prior.get("cancel_at_period_end"):
-                billing["cancel_at_period_end"] = True
+            if prior.get("subscription_id") == binding_id:
+                billing.update({key: prior[key] for key in ("cancel_at", "cancel_at_period_end") if key in prior})
             await self.db["customer_accounts"].update_one({"_id": account["_id"]}, {"$set": {"billing": billing,
                 "subscription.plan": binding["plan"], "subscription.limits": binding["limits"]}}, session=session)
             await self.db["billing_payment_receipts"].insert_one({"_id": receipt_id, "account_id": account["_id"],
@@ -221,7 +254,9 @@ class BillingService:
             account = await self.db["customer_accounts"].find_one({"_id": binding["account_id"], "billing.subscription_id": binding_id}, session=session)
             if not account:
                 return {"ignored": True}
-            changes = {"billing.cancel_at_period_end": bool(current.get("cancel_at_period_end"))}
+            changes = {"billing.cancel_at_period_end": current.get("cancel_at_period_end") is True,
+                "billing.cancel_at": scheduled_cancel_date({**current, "paid_until": account["billing"].get("paid_until")})
+                if state == "active" else None}
             if state != "active":
                 changes["billing.status"] = "ended" if state in ("canceled", "incomplete_expired") else "past_due"
                 if state in ("canceled", "incomplete_expired"):

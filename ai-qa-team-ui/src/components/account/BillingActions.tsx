@@ -11,6 +11,7 @@ interface BillingStatus {
   upgrade_available?: boolean;
   upgrade_pending?: "SUBMITTING" | "AWAITING_PAYMENT" | "UNKNOWN" | null;
   cancel_at_period_end?: boolean;
+  cancel_at?: number | null;
   cancel_available?: boolean;
 }
 
@@ -113,12 +114,10 @@ export default function BillingActions({ onRefresh, renderPlans }: {
     }
   }
 
+  const cancelAt = status?.state === "active" ? status.cancel_at ?? (status.cancel_at_period_end ? status.paid_until : null) : null;
   const tileAction: PlanTileAction = (plan, isCurrent) => {
     if (!status || !admin) return null;
-    if (isCurrent && status.cancel_at_period_end && status.state === "active" && status.paid_until) {
-      return <p role="status">Cancellation is scheduled for {billingDate(status.paid_until)}. Your current plan stays active until then.</p>;
-    }
-    if (isCurrent && status.cancel_available && !status.upgrade_pending) {
+    if (isCurrent && status.cancel_available && !cancelAt && !status.upgrade_pending) {
       return <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void action("portal/cancel")}>Cancel subscription</button>;
     }
     const pending = status.pending;
@@ -136,7 +135,7 @@ export default function BillingActions({ onRefresh, renderPlans }: {
       <p role="status">{status.upgrade_pending === "UNKNOWN" ? "The saved upgrade requires billing review." : "The Business upgrade is pending. Team stays active until payment and the upgrade are confirmed."}</p>
       {status.upgrade_pending === "AWAITING_PAYMENT" && <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void runUpgrade("payment")}>Check upgrade payment</button>}
     </div>;
-    if (!status.upgrade_available) return null;
+    if (!status.upgrade_available || cancelAt) return null;
     if (!quote) return <button type="button" className="lp-button lp-secondary" disabled={busy} onClick={() => void runUpgrade("quote")}>Review Business upgrade</button>;
     return <section aria-label="Business upgrade quote">
       <p><strong>{usd.format(quote.amount_due / 100)} today</strong> for the remainder of this billing period.</p>
@@ -149,7 +148,7 @@ export default function BillingActions({ onRefresh, renderPlans }: {
   };
 
   const showBilling = status && admin && (status.checkout_available || status.portal_available || status.pending
-    || status.upgrade_available || status.upgrade_pending || status.cancel_at_period_end);
+    || status.upgrade_available || status.upgrade_pending);
   return <>{renderPlans(tileAction)}{showBilling && <section className="lp-pricing-extras" aria-label="Account billing">
     <h2>Account billing</h2>
     {status.test_mode && <p className="lp-note">Test environment. No live payment is collected.</p>}
