@@ -333,6 +333,14 @@ html[data-workspace-theme] [data-slot="dialog-close"] { background: transparent;
 .workspace-shell .workspace-primary, html[data-workspace-theme] [data-slot="dialog-content"] .workspace-primary,
 html[data-workspace-theme] [data-slot="button"][data-variant="default"] { background: #6945b6; border-color: #6945b6; color: white; }
 .workspace-shell .workspace-primary:hover, html[data-workspace-theme] [data-slot="dialog-content"] .workspace-primary:hover { background: #57369c; }
+.workspace-shell .workspace-button.workspace-danger {
+  background: color-mix(in srgb, var(--ws-danger) 9%, var(--ws-surface));
+  border-color: var(--ws-danger);
+  color: var(--ws-danger);
+}
+.workspace-shell .workspace-button.workspace-danger:hover {
+  background: color-mix(in srgb, var(--ws-danger) 17%, var(--ws-surface));
+}
 html[data-workspace-theme] [data-slot="button"][data-variant="destructive"] { background: #b92e46; color: white; }
 html[data-workspace-theme] [data-slot="button"][data-variant="outline"] { border: 1px solid var(--ws-border); background: var(--ws-surface); }
 html[data-workspace-theme] [data-slot="button"][data-variant="secondary"] { background: var(--ws-soft); }

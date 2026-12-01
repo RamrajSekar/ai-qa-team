@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { apiFetch } from "@/utils/api";
-import { openHostedBillingPage } from "@/utils/billing";
+import { getHostedBillingUrl, openHostedBillingPage } from "@/utils/billing";
 
 interface BillingStatus {
   hosted_domains: {checkout: string; portal: string; invoice?: string};
@@ -38,6 +38,7 @@ export default function BillingActions({ onRefresh, renderPlans }: {
   const [refreshNotice, setRefreshNotice] = useState("");
   const [error, setError] = useState("");
   const [quote, setQuote] = useState<UpgradeQuote | null>(null);
+  const [invoiceUrl, setInvoiceUrl] = useState<string | null>(null);
   const [requests, setRequests] = useState<Partial<Record<"team" | "business", string>>>({});
   const admin = user?.account_role === "OWNER" || user?.account_role === "ADMIN";
   const read = useCallback((signal?: AbortSignal) => apiFetch("/account/billing", {cache: "no-store", signal}), []);
@@ -95,10 +96,12 @@ export default function BillingActions({ onRefresh, renderPlans }: {
         ...(step === "confirm" && quote ? { body: JSON.stringify({ quote_id: quote.quote_id }) } : {}) });
       if (!response.ok) throw new Error(typeof response.data?.detail === "string" ? response.data.detail : "The upgrade could not be confirmed.");
       if (step === "quote") {
+        setInvoiceUrl(null);
         setQuote(response.data);
-      } else if (response.data?.payment_url) {
-        openHostedBillingPage(response.data.payment_url, status?.hosted_domains.invoice, "Billing returned an invalid payment page.");
       } else {
+        if (response.data?.payment_url) {
+          setInvoiceUrl(getHostedBillingUrl(response.data.payment_url, status?.hosted_domains.invoice, "Billing returned an invalid payment page."));
+        }
         await refresh();
       }
     } catch (failure) {
@@ -113,7 +116,7 @@ export default function BillingActions({ onRefresh, renderPlans }: {
   const tileAction: PlanTileAction = (plan, isCurrent) => {
     if (!status || !admin) return null;
     if (isCurrent && status.cancel_available && !cancelAt && !status.upgrade_pending) {
-      return <button type="button" className="workspace-button" disabled={busy} onClick={() => void action("portal/cancel")}>Cancel subscription</button>;
+      return <button type="button" className="workspace-button workspace-danger" disabled={busy} onClick={() => void action("portal/cancel")}>Cancel subscription</button>;
     }
     const pending = status.pending;
     if (pending) {
@@ -128,7 +131,7 @@ export default function BillingActions({ onRefresh, renderPlans }: {
     if (plan !== "business") return null;
     if (status.upgrade_pending) return <div>
       <p role="status">{status.upgrade_pending === "UNKNOWN" ? "The saved upgrade requires billing review." : "The Business upgrade is pending. Team stays active until payment and the upgrade are confirmed."}</p>
-      {status.upgrade_pending === "AWAITING_PAYMENT" && <button type="button" className="workspace-button workspace-primary" disabled={busy} onClick={() => void runUpgrade("payment")}>Check upgrade payment</button>}
+      {status.upgrade_pending === "AWAITING_PAYMENT" && !invoiceUrl && <button type="button" className="workspace-button workspace-primary" disabled={busy} onClick={() => void runUpgrade("payment")}>Check upgrade payment</button>}
     </div>;
     if (!status.upgrade_available || cancelAt) return null;
     if (!quote) return <button type="button" className="workspace-button workspace-primary" disabled={busy} onClick={() => void runUpgrade("quote")}>Review Business upgrade</button>;
@@ -142,15 +145,21 @@ export default function BillingActions({ onRefresh, renderPlans }: {
     </section>;
   };
 
-  const showBilling = status && admin && (status.checkout_available || status.portal_available || status.pending
+  const testBilling = status?.test_mode && (status.checkout_available || status.portal_available || status.pending
     || status.upgrade_available || status.upgrade_pending);
-  return <>{renderPlans(tileAction)}{showBilling && <section className="lp-pricing-extras" aria-label="Account billing">
-    <h2>Account billing</h2>
-    {status.test_mode && <p className="lp-note">Test environment. No live payment is collected.</p>}
-    {status.state === "review_required" || status.state === "past_due" ? <p role="status">Billing needs attention. Existing records and manual review remain available.</p> : null}
-    <p className="lp-note">Monthly account subscription. No automatic overages. Add-ons cannot be purchased yet.</p>
-    {error && <p role="alert">{error}</p>}
-    {refreshNotice && <p role="status">{refreshNotice}</p>}
-    {(error || status.upgrade_pending) && <button type="button" className="workspace-button" disabled={busy} onClick={() => void refreshBillingStatus()}>{refreshing ? "Refreshing billing status…" : "Refresh billing status"}</button>}
-  </section>}</>;
+  const needsBillingAttention = status?.state === "review_required" || status?.state === "past_due";
+  return <>
+    {admin && testBilling && <p className="lp-note">Test environment. No live payment is collected.</p>}
+    {renderPlans((plan, isCurrent) => <>
+      {tileAction(plan, isCurrent)}
+      {admin && plan === "business" && invoiceUrl &&
+        <a className="workspace-button workspace-primary" href={invoiceUrl} target="_blank" rel="noopener noreferrer">Open Stripe invoice (new tab)</a>}
+    </>)}
+    {admin && (needsBillingAttention || error || refreshNotice || status?.upgrade_pending) && <div className="mt-4 space-y-2">
+      {needsBillingAttention && <p role="status">Billing needs attention. Existing records and manual review remain available.</p>}
+      {error && <p role="alert">{error}</p>}
+      {refreshNotice && <p role="status">{refreshNotice}</p>}
+      {(error || status?.upgrade_pending) && <button type="button" className="workspace-button" disabled={busy} onClick={() => void refreshBillingStatus()}>{refreshing ? "Refreshing billing status…" : "Refresh billing status"}</button>}
+    </div>}
+  </>;
 }

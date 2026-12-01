@@ -47,7 +47,7 @@ export default function SubscriptionUsage({ subscription, experience, onRefresh 
     <header className={styles.header}>
       <div><p className="workspace-eyebrow">Account subscription</p><h2 id="subscription-usage-title">Subscription &amp; usage</h2><p className={styles.description}>One shared allowance for your account’s users and projects.</p></div>
       <div className={styles.actions}>
-        <Link href="/settings/account/plans" className="workspace-button">View plans</Link>
+        <Link href="/settings/account/plans" className="workspace-button workspace-primary">View plans</Link>
         <ManageBilling />
       </div>
       <dl className={styles.plan}><div><dt>Plan</dt><dd><strong>{title(subscription.plan)}</strong></dd></div><div><dt>Status</dt><dd><strong className={styles.status}>{title(subscription.status)}</strong></dd></div></dl>

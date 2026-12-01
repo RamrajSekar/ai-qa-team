@@ -5,7 +5,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3128';let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});
 after(async()=>browser?.close());
-async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false,rejectQuote=false,canCancel=false,cancelAt=null,ended=false,renewsAt=null}={}){
+async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,unsafeRedirect=false,portalAvailable=false,canUpgrade=false,invoiceUrl=null,rejectQuote=false,canCancel=false,cancelAt=null,ended=false,renewsAt=null}={}){
  const context=await browser.newContext();t.after(()=>context.close());
  await context.addCookies([{name:'access_token',value:'synthetic-billing-fixture',url:base}]);
  const user={_id:'fixture',email:'fixture@example.com',name:'Fixture',account_id:'ACC_fixture',account_role:role,onboarding:{onboarding_status:'completed'}};
@@ -32,7 +32,7 @@ async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,
   if(path==='/account/billing/upgrade/quote')json={quote_id:'b'.repeat(32),amount_due:5000,monthly_cents:14900,renews_at:1798675200};
   if(path==='/account/billing/upgrade/quote'&&rejectQuote)return route.fulfill({headers,status:409,json:{detail:'The upgrade invoice requires billing review.'}});
   if(path==='/account/billing/upgrade/confirm'){
-   status.upgrade_available=false;status.upgrade_pending='AWAITING_PAYMENT';json={payment_url:null};
+   status.upgrade_available=false;status.upgrade_pending='AWAITING_PAYMENT';json={payment_url:invoiceUrl};
   }
   if(path==='/account/billing/checkout')return route.fulfill({headers,status:unsafeRedirect?200:unauthorizedCheckout?401:502,json:unsafeRedirect?{url:'https://untrusted.example/checkout'}:{detail:'Synthetic uncertain checkout. Resume the saved request.'}});
   await route.fulfill({headers,json});
@@ -80,7 +80,7 @@ test('current plan follows the saved subscription after checkout returns',async 
  assert.equal(calls.filter(c=>c.method==='POST').length,0);
 });
 test('account pages share button colors in both themes and Account Details opens the configured portal',async t=>{
- const {page,calls,setPlan}=await fixture(t,{portalAvailable:true,canUpgrade:true});
+ const {page,calls,setPlan}=await fixture(t,{portalAvailable:true,canUpgrade:true,canCancel:true});
  setPlan('team');
  await page.route('https://billing.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Fixture billing portal</h1>'}));
  await page.goto(base+'/settings/account/plans');
@@ -105,11 +105,15 @@ test('account pages share button colors in both themes and Account Details opens
   const secondary=await buttonColors(back);
   assert.deepEqual(primary,['rgb(105, 69, 182)','rgb(255, 255, 255)','rgb(105, 69, 182)']);
   assert.notDeepEqual(primary,secondary);
+  const cancel=await buttonColors(team.getByRole('button',{name:'Cancel subscription'}));
+  assert.notEqual(cancel[0],color);
+  assert.equal(cancel[1],mode==='dark'?'rgb(255, 153, 167)':'rgb(189, 53, 72)');
+  assert.equal(cancel[1],cancel[2]);
   assert.equal(await page.getByRole('button',{name:'Manage billing',exact:true}).count(),0);
   await back.click();
   await page.mouse.move(0,0);
   assert.deepEqual(await buttonColors(manage),primary);
-  assert.deepEqual(await buttonColors(viewPlans),secondary);
+  assert.deepEqual(await buttonColors(viewPlans),primary);
   await viewPlans.click();
  }
  await back.click();
@@ -149,15 +153,35 @@ test('the current paid tile opens cancellation from Plans',async t=>{
  setPlan('business');
  await page.route('https://billing.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Confirm cancellation fixture</h1>'}));
  await page.goto(base+'/settings/account/plans');
- const accountBilling=page.getByRole('region',{name:'Account billing'});
- await accountBilling.waitFor();
- assert.equal(await accountBilling.getByRole('button',{name:/upgrade|cancel|checkout|manage billing/i}).count(),0);
+ await page.getByText('Test environment. No live payment is collected.').waitFor();
+ assert.equal(await page.getByRole('region',{name:'Account billing'}).count(),0);
  assert.equal(await page.getByRole('article',{name:'Enterprise plan',exact:true}).getByRole('button').count(),0);
  await page.getByRole('article',{name:'Business plan',exact:true}).getByRole('button',{name:'Cancel subscription'}).click();
  await page.getByRole('heading',{name:'Confirm cancellation fixture'}).waitFor();
  const attempt=calls.find(c=>c.path==='/account/billing/portal/cancel');
  assert.equal(attempt.method,'POST');
  assert.equal(attempt.body,null);
+});
+test('the Stripe invoice opens separately and Plans can refresh after payment',async t=>{
+ const invoiceUrl='https://invoice.stripe.com/i/test-fixture';
+ const {page,calls,setPlan}=await fixture(t,{canUpgrade:true,invoiceUrl});
+ setPlan('team');
+ await page.context().route('https://invoice.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Fixture paid invoice</h1>'}));
+ await page.goto(base+'/settings/account/plans');
+ const business=page.getByRole('article',{name:'Business plan',exact:true});
+ await business.getByRole('button',{name:'Review Business upgrade'}).click();
+ await business.getByRole('button',{name:'Confirm Business upgrade'}).click();
+ const link=business.getByRole('link',{name:'Open Stripe invoice (new tab)'});
+ await link.waitFor();
+ assert.equal(await link.getAttribute('href'),invoiceUrl);
+ const [invoice]=await Promise.all([page.waitForEvent('popup'),link.click()]);
+ await invoice.getByRole('heading',{name:'Fixture paid invoice'}).waitFor();
+ assert.equal(page.url(),base+'/settings/account/plans');
+ await invoice.close();
+ setPlan('business');
+ await page.getByRole('button',{name:'Refresh billing status'}).click();
+ await business.getByText('CURRENT',{exact:true}).waitFor();
+ assert.equal(calls.filter(c=>c.path.endsWith('/upgrade/confirm')).length,1);
 });
 test('scheduled cancellation appears in Account Details and disables cancellation on Plans',async t=>{
  const {page,setPlan}=await fixture(t,{portalAvailable:true,canCancel:true,cancelAt:1798666835,renewsAt:1798666835});
