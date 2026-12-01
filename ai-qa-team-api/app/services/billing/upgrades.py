@@ -52,10 +52,17 @@ def is_single_unit(line):
     return isinstance(precise, str) and re.fullmatch(r"1(?:\.0+)?", precise) is not None
 
 
+def exclusive_tax_amount(taxes, *, preview):
+    if any(tax.get("tax_behavior") != "exclusive" or type(tax.get("amount")) is not int for tax in taxes):
+        reject_invoice("unsupported Stripe tax details", preview=preview)
+    return sum(tax["amount"] for tax in taxes)
+
+
 def proration(invoice, upgrade, *, preview=False):
     lines = invoice.get("lines") or {}
     amounts = {}
     renewal = 0
+    proration_tax = renewal_tax = 0
     for line in lines.get("data", []):
         price = provider_id(((line.get("pricing") or {}).get("price_details") or {}).get("price"))
         parent = line.get("parent") or {}
@@ -70,28 +77,45 @@ def proration(invoice, upgrade, *, preview=False):
         amount = line.get("amount")
         if not is_single_unit(line) or type(amount) is not int:
             reject_invoice("line quantity or amount", preview=preview)
+        if line.get("discount_amounts") or line.get("pretax_credit_amounts"):
+            reject_invoice("unsupported discounts or credits", preview=preview)
+        tax = exclusive_tax_amount(line.get("taxes") or [], preview=preview)
         if (preview and not renewal and details.get("proration") is False and price == upgrade["price_id"]
                 and amount == upgrade["monthly_cents"]
                 and period.get("start") == upgrade["renews_at"] and (period.get("end") or 0) > upgrade["renews_at"]):
             renewal = amount
+            renewal_tax = tax
             continue
         if price not in (upgrade["old_price_id"], upgrade["price_id"]) or price in amounts or details.get("proration") is not True:
             reject_invoice("unexpected invoice lines", preview=preview)
         if period.get("start") != upgrade["proration_date"] or period.get("end") != upgrade["renews_at"]:
             reject_invoice("proration dates", preview=preview)
         amounts[price] = amount
-    total = sum(amounts.values())
+        proration_tax += tax
+    subtotal = sum(amounts.values())
     if lines.get("has_more") or set(amounts) != {upgrade["old_price_id"], upgrade["price_id"]}:
         reject_invoice("missing or extra proration lines", preview=preview)
     if (invoice.get("currency") != "usd" or invoice.get("livemode") is not False
             or provider_id(invoice.get("customer")) != upgrade["customer_id"]):
         reject_invoice("invoice customer, currency or environment", preview=preview)
     if (amounts[upgrade["old_price_id"]] > 0 or amounts[upgrade["price_id"]] <= 0
-            or not 50 <= total <= upgrade["monthly_cents"] - upgrade["old_monthly_cents"]):
+            or not 0 < subtotal <= upgrade["monthly_cents"] - upgrade["old_monthly_cents"]
+            or subtotal + proration_tax < 50):
         reject_invoice("prorated charge outside supported bounds", preview=preview)
-    if any(invoice.get(field) != total + renewal for field in ("subtotal", "total", "amount_due")):
+    tax_rows = invoice.get("total_taxes") or []
+    if tax_rows or any(line.get("taxes") for line in lines["data"]):
+        automatic = invoice.get("automatic_tax") or {}
+        if (automatic.get("enabled") is not True or automatic.get("status") != "complete"
+                or exclusive_tax_amount(tax_rows, preview=preview) != proration_tax + renewal_tax
+                or invoice.get("total_excluding_tax") != subtotal + renewal):
+            reject_invoice("Stripe tax totals differ from the invoice lines", preview=preview)
+    if (invoice.get("total_discount_amounts") or invoice.get("total_pretax_credit_amounts")
+            or invoice.get("amount_shipping") not in (None, 0)):
+        reject_invoice("unsupported invoice adjustments", preview=preview)
+    total = subtotal + renewal + proration_tax + renewal_tax
+    if invoice.get("subtotal") != subtotal + renewal or invoice.get("total") != total or invoice.get("amount_due") != total:
         reject_invoice("invoice totals differ from the proration", preview=preview)
-    return total
+    return subtotal + proration_tax
 
 
 class PlanUpgrades:
