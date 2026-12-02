@@ -295,6 +295,8 @@ class WorkflowWorker:
 
 
 async def main(once=False, reconcile_run=None):
+    if settings.features.platform_customer_deletion:
+        raise RuntimeError("Workflow worker cannot run in customer deletion maintenance mode.")
     from app.db.connection import db
     worker = WorkflowWorker(db, settings.jwt_secret_key.encode())
     worker.enabled()

@@ -1,11 +1,18 @@
 import jwt
 from datetime import datetime, timedelta,timezone
+from secrets import randbits
 from app.config import settings
 
 SECRET_KEY = settings.jwt_secret_key
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
 REFRESH_TOKEN_EXPIRE_DAYS = 7
+
+
+def initial_session_version():
+    # A replacement identity must not accept JWTs issued for the previous owner of its email.
+    # Keep the counter within BSON's signed integer range for password reset increments.
+    return (1 << 61) | randbits(61)
 
 
 def session_matches(payload: dict, user: dict) -> bool:

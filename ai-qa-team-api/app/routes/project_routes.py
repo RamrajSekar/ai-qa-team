@@ -231,6 +231,10 @@ async def delete_project(
     project, _ = await require_project_admin(project_id, current_user)
     email = project["created_by"]
 
+    if project.get("account_id"):
+        from app.services.customer_deletion import remember_project_owner
+        await remember_project_owner(db, project_id, project["account_id"], source="project_deleted")
+
     result = await db["projects"].delete_one(
         {"project_id": project_id}
     )

@@ -135,6 +135,8 @@ async def process_job(database, job, user, store, decoder=decode, usage_factory=
 
 
 async def once(purge_only=False):
+    if settings.features.platform_customer_deletion:
+        raise RuntimeError("Ingestion worker cannot run in customer deletion maintenance mode.")
     now=datetime.now(timezone.utc)
     jobs=db["knowledge_ingestion_jobs"]
     await KnowledgeIngestion(db).reconcile_and_expire(now)

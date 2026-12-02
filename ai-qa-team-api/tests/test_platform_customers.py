@@ -86,7 +86,7 @@ class PlatformCustomerTests(unittest.IsolatedAsyncioTestCase):
                              "ai_usage_period_start": "2000-01-01T00:00:00Z", "payment_id": "private",
                              "usage": {"projects_used": 2, "managed_ai_credits_used": 20, "byok_ai_requests_used": 5},
                              "limits": {"projects_limit": 5, "managed_ai_credits_limit": 500, "byok_ai_requests_limit": 500}},
-            "billing": {"status": "active", "paid_until": 1798666835, "cancel_at_period_end": True,
+            "billing": {"status": "active", "started_at": 1796074835, "paid_until": 1798666835, "cancel_at_period_end": True,
                         "customer_id": "private-stripe-id"},
         }
         accounts, users = Mock(), Mock()
@@ -111,6 +111,7 @@ class PlatformCustomerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item["subscription"]["ai_usage"]["managed_ai_credits"]["used"], 0)
         self.assertTrue(item["subscription"]["ai_period"]["projected"])
         self.assertEqual(item["subscription"]["cancel_at"], 1798666835)
+        self.assertEqual(item["subscription"]["started_at"], 1796074835)
         self.assertIsNone(item["subscription"]["renews_at"])
         self.assertEqual(item["subscription"]["workspace_usage"]["projects"], {"used": 2, "limit": 5, "unlimited": False})
         self.assertNotIn("private", repr(page))
@@ -132,3 +133,14 @@ class PlatformCustomerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(accounts.find.call_args.args[0], {"_id": {"$gt": "ACC_0"}, "billing_version": 1,
                                                           "subscription.plan": {"$in": ("team", "business", "enterprise")}})
         self.assertEqual(page["items"][0]["subscription"]["renews_at"], 1798666835)
+
+        del account["billing"]["started_at"]
+        account["billing"]["subscription_id"] = "binding-current"
+        receipts = db["billing_payment_receipts"] = Mock()
+        receipts.aggregate.return_value.to_list = AsyncMock(return_value=[{"_id": "ACC_1", "at": datetime(2026, 12, 1)}])
+        page = await list_customers(db, after=None, limit=1)
+        match = receipts.aggregate.call_args.args[0][0]["$match"]
+        self.assertEqual(match["$or"], [{"account_id": "ACC_1", "binding_id": "binding-current"}])
+        self.assertEqual(match["invoice.reason"], "subscription_create")
+        self.assertEqual(page["items"][0]["subscription"]["activation_recorded_at"], datetime(2026, 12, 1, tzinfo=timezone.utc))
+        self.assertIsNone(page["items"][0]["subscription"]["started_at"])

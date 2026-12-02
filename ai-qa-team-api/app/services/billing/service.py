@@ -222,7 +222,9 @@ class BillingService:
                 "paid_until": max(prior.get("paid_until", 0), invoice.paid_until), "latest_paid_invoice": invoice.invoice_id,
                 "managed_spend_required": True}
             if prior.get("subscription_id") == binding_id:
-                billing.update({key: prior[key] for key in ("cancel_at", "cancel_at_period_end") if key in prior})
+                billing.update({key: prior[key] for key in ("cancel_at", "cancel_at_period_end", "started_at") if key in prior})
+            if "started_at" not in billing and type(invoice.subscription_started_at) is int and 0 < invoice.subscription_started_at < invoice.paid_until:
+                billing["started_at"] = invoice.subscription_started_at
             await self.db["customer_accounts"].update_one({"_id": account["_id"]}, {"$set": {"billing": billing,
                 "subscription.plan": binding["plan"], "subscription.limits": binding["limits"]}}, session=session)
             await self.db["billing_payment_receipts"].insert_one({"_id": receipt_id, "account_id": account["_id"],

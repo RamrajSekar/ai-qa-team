@@ -72,6 +72,8 @@ async def _mark_failed(job, error_message):
 
 
 async def worker_loop():
+    if settings.features.platform_customer_deletion:
+        raise RuntimeError("Execution worker cannot run in customer deletion maintenance mode.")
     if not settings.features.native_execution:
         logger.info("Execution disabled; worker will not consume queued jobs.")
         return

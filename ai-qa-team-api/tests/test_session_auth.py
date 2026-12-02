@@ -25,6 +25,7 @@ TEST_ENV = {
 with patch.dict(os.environ, TEST_ENV):
     from app.routes import auth_routes
     from app.utils import auth_cookies
+    from app.utils.jwt_handler import session_matches
     from app.utils.mongo_helper import serialize_public_user
 
 
@@ -67,6 +68,8 @@ class AuthSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(users.inserted["email"], "new@example.com")
         self.assertEqual(users.inserted["password"], "stored-password-hash")
         self.assertIn("email_verified_at", users.inserted)
+        self.assertFalse(session_matches({"email": "new@example.com", "session_version": 0}, users.inserted))
+        self.assertTrue(session_matches({"session_version": users.inserted["session_version"]}, users.inserted))
 
     async def test_login_uses_same_refresh_registration_and_safe_serializer(self):
         users = _UsersCollection(

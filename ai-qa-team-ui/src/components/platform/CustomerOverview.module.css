@@ -1,0 +1,50 @@
+.customerTable thead th {
+  background: var(--ws-accent-soft);
+  color: var(--ws-text);
+  white-space: nowrap;
+}
+
+.customerTable tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--ws-soft) 65%, var(--ws-surface));
+}
+
+.customerTable tbody tr:hover,
+.customerTable tbody tr:focus-within {
+  background: var(--ws-accent-soft);
+}
+
+.userCount {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.actions .iconButton {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--ws-border);
+  border-radius: 8px;
+  background: var(--ws-surface);
+  color: var(--ws-accent);
+}
+
+.actions .iconButton[aria-disabled="true"] {
+  color: var(--ws-muted);
+  cursor: not-allowed;
+}
+
+.actions .iconButton:not([aria-disabled="true"]):hover {
+  border-color: var(--ws-accent);
+}
+
+.actions .iconButton:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 2px;
+}

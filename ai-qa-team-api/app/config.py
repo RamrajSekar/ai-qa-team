@@ -4,6 +4,7 @@ from typing import Literal
 
 
 class FeatureFlags(BaseModel):
+    platform_customer_deletion: bool = False
     managed_spend_guard: bool = False
     billing_checkout: bool = False
     billing_plan_upgrades: bool = False

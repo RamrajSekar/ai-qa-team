@@ -97,9 +97,14 @@ class BillingProviderTests(unittest.IsolatedAsyncioTestCase):
             "amount_paid": 4900, "subtotal": 4900, "currency": "usd", "livemode": False, "billing_reason": "subscription_create"}
         retrieve = AsyncMock(return_value=invoice)
         provider = StripeProvider(client=SimpleNamespace(v1=SimpleNamespace(invoices=SimpleNamespace(retrieve_async=retrieve))))
-        provider.subscription = AsyncMock(return_value={"latest_invoice": "in_fixture", "status": "active"})
+        linked_subscription = {"id": "sub_fixture", "customer": "cus_fixture", "livemode": False,
+                               "latest_invoice": "in_fixture", "status": "active", "start_date": 1897408000}
+        provider.subscription = AsyncMock(return_value=linked_subscription)
         result = await provider.paid_invoice("in_fixture")
         self.assertTrue(result.current); self.assertEqual(result.price_id, "price_fixture")
+        self.assertEqual(result.subscription_started_at, 1897408000)
+        linked_subscription["customer"] = "cus_other"
+        self.assertIsNone((await provider.paid_invoice("in_fixture")).subscription_started_at)
         invoice["lines"]["data"][0]["parent"]["subscription_item_details"]["proration"] = True
         with self.assertRaises(HTTPException): await provider.paid_invoice("in_fixture")
         invoice["parent"] = None

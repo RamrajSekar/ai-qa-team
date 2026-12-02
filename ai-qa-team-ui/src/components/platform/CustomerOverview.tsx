@@ -1,15 +1,18 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { Eye, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
 import { apiFetch } from "@/utils/api";
 import type { CustomerUsageMetric, PlatformCustomer, PlatformCustomerPage } from "@/types/platform-admin";
+import styles from "./CustomerOverview.module.css";
 
 const number = new Intl.NumberFormat("en-US");
 const utcDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const aiLabels = { managed_ai_credits: "Managed AI", byok_ai_requests: "BYOK", ai_gen: "AI requests" };
 const resourceLabels = { projects: "Projects", stories: "Stories", scenarios: "Scenarios", testcases: "Test cases", team_members: "Additional seats reserved" };
+const paidPlans = new Set(["team", "business", "enterprise"]);
 type PlanFilter = "all" | "free" | "paid";
 
 function label(value: string | null) {
@@ -34,15 +37,18 @@ function UsageList({ metrics, labels }: { metrics: Record<string, CustomerUsageM
 
 type Subscription = NonNullable<PlatformCustomer["subscription"]>;
 
-function SubscriptionSummary({ subscription }: { subscription: Subscription }) {
+function SubscriptionSummary({ subscription, includeBillingDetails = false }: {
+  subscription: Subscription; includeBillingDetails?: boolean;
+}) {
   return <>
     <strong>{label(subscription.plan)}</strong>
     <p className="workspace-row-subtitle">{label(subscription.status)}</p>
-    {subscription.billing_status && subscription.billing_status !== subscription.status &&
+    {includeBillingDetails && subscription.billing_status && subscription.billing_status !== subscription.status &&
       <p className="workspace-row-subtitle">Billing {label(subscription.billing_status).toLowerCase()}</p>}
     {subscription.cancel_at ? <p className="workspace-row-subtitle">Cancels {utcDate.format(subscription.cancel_at * 1000)}</p>
-      : subscription.renews_at ? <p className="workspace-row-subtitle">Renews {utcDate.format(subscription.renews_at * 1000)}</p>
-      : subscription.paid_until && <p className="workspace-row-subtitle">Paid through {utcDate.format(subscription.paid_until * 1000)}</p>}
+      : subscription.renews_at && <p className="workspace-row-subtitle">Renews {utcDate.format(subscription.renews_at * 1000)}</p>}
+    {includeBillingDetails && subscription.paid_until &&
+      <p className="workspace-row-subtitle">Paid through {utcDate.format(subscription.paid_until * 1000)}</p>}
   </>;
 }
 
@@ -70,7 +76,7 @@ function CustomerDetails({ subscription, ownerEmail }: {
   return <div className="inline-block" onMouseEnter={show} onMouseLeave={() => {
     if (!pinned.current) panel.current?.hidePopover();
   }}>
-    <button ref={trigger} type="button" className="workspace-button whitespace-nowrap" popoverTarget={id}
+    <button ref={trigger} type="button" className={styles.iconButton} popoverTarget={id} aria-label="View details" title="View details"
       onClick={event => {
         event.preventDefault();
         if (pinned.current && panel.current?.matches(":popover-open")) {
@@ -80,7 +86,7 @@ function CustomerDetails({ subscription, ownerEmail }: {
           show();
           pinned.current = true;
         }
-      }}>View details</button>
+      }}><Eye size={17} aria-hidden="true" /></button>
     <div ref={panel} id={id} popover="auto" role="region" aria-label="Account details"
       className="fixed inset-auto m-0 max-h-[calc(100dvh-24px)] w-[min(18rem,calc(100vw-24px))] overflow-auto rounded-xl border border-[var(--ws-border)] bg-[var(--ws-surface)] p-4 text-[var(--ws-text)] shadow-lg">
       <div className="mb-2 flex items-center justify-between gap-3">
@@ -97,7 +103,7 @@ function CustomerDetails({ subscription, ownerEmail }: {
       </dl>}
       {subscription ? <>
         <p className="mb-2 border-t border-[var(--ws-border)] pt-3 font-semibold">Subscription</p>
-        <SubscriptionSummary subscription={subscription} />
+        <SubscriptionSummary subscription={subscription} includeBillingDetails />
         {subscription.plan && subscription.plan !== "free" && !subscription.cancel_at && !subscription.renews_at &&
           <p className="workspace-row-subtitle">Renewal date unavailable</p>}
         <p className="mb-2 mt-3 border-t border-[var(--ws-border)] pt-3 font-semibold">AI usage</p>
@@ -110,11 +116,24 @@ function CustomerDetails({ subscription, ownerEmail }: {
   </div>;
 }
 
-function CustomerRow({ customer, showActions, ownAccount, onChangeAccess }: {
-  customer: PlatformCustomer; showActions: boolean; ownAccount: boolean; onChangeAccess: () => void;
+function CustomerRow({ customer, canManageAccess, ownAccount, onChangeAccess, deletionReady, onDelete }: {
+  customer: PlatformCustomer; canManageAccess: boolean; ownAccount: boolean; onChangeAccess: () => void;
+  deletionReady: boolean; onDelete: () => void;
 }) {
   const { subscription, owner } = customer;
+  const paid = subscription?.plan ? paidPlans.has(subscription.plan) : false;
+  const startedAt = subscription?.started_at;
+  const recordedActivation = subscription?.activation_recorded_at;
+  const date = paid ? (startedAt ? new Date(startedAt * 1000) : recordedActivation ? new Date(recordedActivation) : null)
+    : customer.created_at ? new Date(customer.created_at) : null;
   const onboarding = customer.setup_status === "PENDING" ? "Account setup pending" : label(customer.onboarding_status);
+  const revoked = customer.status === "REVOKED";
+  const accessLabel = revoked ? "Restore access" : "Revoke access";
+  const accessUnavailable = ownAccount ? "You cannot change access to your own account."
+    : !revoked && !customer.can_revoke ? "Revocation requires a Free plan with no unresolved billing activity." : undefined;
+  const deleteUnavailable = ownAccount ? "You cannot delete your own account."
+    : !revoked ? "Revoke access before deleting this account."
+    : !deletionReady ? "Permanent deletion requires a paused maintenance window." : undefined;
   return <tr>
     <td className="min-w-32">
       <strong>{customer.name || "Unnamed account"}</strong>
@@ -123,31 +142,108 @@ function CustomerRow({ customer, showActions, ownAccount, onChangeAccess }: {
     <td className="min-w-40">
       <strong>{owner?.name || "Owner name unavailable"}</strong>
     </td>
-    <td className="whitespace-nowrap">{customer.created_at ? utcDate.format(new Date(customer.created_at)) : "Unavailable"}</td>
-    <td className="tabular-nums">{number.format(customer.active_users)}</td>
+    <td className="whitespace-nowrap">
+      {date ? <time dateTime={date.toISOString()}>{utcDate.format(date)}</time> : "Unavailable"}
+      {paid && <p className="workspace-row-subtitle">{!startedAt && recordedActivation ? "Activation recorded" : "Subscription start"}</p>}
+    </td>
+    <td className={styles.userCount}>{number.format(customer.active_users)}</td>
     <td className="min-w-32">{onboarding}</td>
     <td className="min-w-32">
       {subscription ? <SubscriptionSummary subscription={subscription} /> : <p className="workspace-row-subtitle">Account billing unavailable</p>}
     </td>
-    <td>{subscription || owner?.email ? <CustomerDetails subscription={subscription} ownerEmail={owner?.email} /> : "Unavailable"}</td>
-    {showActions && <td className="whitespace-nowrap">
-      {!ownAccount && (customer.can_revoke || customer.status === "REVOKED") ?
-        <button className="workspace-button" onClick={onChangeAccess}>
-          {customer.status === "REVOKED" ? "Restore access" : "Revoke access"}
-        </button> : <span className="workspace-row-subtitle">{ownAccount ? "Your account" : "Unavailable"}</span>}
-    </td>}
+    <td>
+      <div className={styles.actions}>
+        <CustomerDetails subscription={subscription} ownerEmail={owner?.email} />
+        {canManageAccess && <>
+          <button type="button" className={styles.iconButton} aria-label={accessLabel} aria-disabled={!!accessUnavailable}
+            title={accessUnavailable || accessLabel}
+            onClick={accessUnavailable ? undefined : onChangeAccess}>
+            {revoked ? <ShieldCheck size={17} aria-hidden="true" /> : <ShieldBan size={17} aria-hidden="true" />}
+          </button>
+          <button type="button" className={styles.iconButton} aria-label="Delete account" aria-disabled={!!deleteUnavailable}
+            title={deleteUnavailable || "Delete account"} onClick={deleteUnavailable ? undefined : onDelete}>
+            <Trash2 size={17} aria-hidden="true" />
+          </button>
+        </>}
+      </div>
+    </td>
   </tr>;
+}
+
+function CustomerDeletionDialog({ customer, onClose, onDeleted }: {
+  customer: PlatformCustomer; onClose: () => void; onDeleted: () => void;
+}) {
+  const [review, setReview] = useState<{ digest: string; counts: Record<string, number> } | null>(null);
+  const [confirmation, setConfirmation] = useState("");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const path = `/platform-admin/customers/${encodeURIComponent(customer.account_id)}/deletion`;
+  const projects = review?.counts.projects ?? 0;
+  const users = review?.counts.users ?? 0;
+  const otherRecords = Object.values(review?.counts ?? {}).reduce((total, count) => total + count, 0) - projects - users;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch(path, { cache: "no-store", signal: controller.signal }).then(response => {
+      if (controller.signal.aborted) return;
+      if (response.ok && response.data?.digest && response.data.counts) setReview(response.data);
+      else setError(typeof response.data?.detail === "string" ? response.data.detail : "The account could not be reviewed.");
+    }).catch(() => { if (!controller.signal.aborted) setError("The account could not be reviewed."); });
+    return () => controller.abort();
+  }, [path]);
+
+  async function erase() {
+    if (!review || confirmation !== "DELETE" || pending) return;
+    setPending(true);
+    setError("");
+    try {
+      const response = await apiFetch(path, { method: "DELETE", body: JSON.stringify({ digest: review.digest }) });
+      if (response.ok && response.data?.deleted) {
+        onDeleted();
+        return;
+      }
+      setError(typeof response.data?.detail === "string" ? response.data.detail : "Deletion could not be confirmed. Close this dialog and refresh customers.");
+    } catch {
+      setError("Deletion could not be confirmed. Close this dialog and refresh customers.");
+    } finally {
+      setPending(false);
+      setConfirmation("");
+    }
+  }
+
+  return <WorkspaceDialog open onClose={onClose} title="Permanently delete account" busy={pending}>
+    <h2 className="pr-6">Permanently delete account</h2>
+    <p className="mt-2">Delete {customer.name || "this account"} and its customer records. Billing history is retained. This action cannot be undone.</p>
+    {error && <p className="mt-3" role="alert">{error}</p>}
+    {!review && !error && <p className="mt-3" role="status">Checking account records…</p>}
+    {review && <div className="mt-4 space-y-3">
+      <dl className="grid grid-cols-3 gap-3">
+        <div><dt>Projects</dt><dd className="font-semibold">{number.format(projects)}</dd></div>
+        <div><dt>Users</dt><dd className="font-semibold">{number.format(users)}</dd></div>
+        <div><dt>Other records</dt><dd className="font-semibold">{number.format(otherRecords)}</dd></div>
+      </dl>
+      <label className="grid gap-1">Type DELETE to confirm
+        <input value={confirmation} onChange={event => setConfirmation(event.target.value)} disabled={pending} autoComplete="off" />
+      </label>
+    </div>}
+    <div className="mt-6 flex flex-wrap justify-end gap-2">
+      <button type="button" className="workspace-button" onClick={onClose} disabled={pending}>Cancel</button>
+      {review && <button type="button" className="workspace-button workspace-danger" onClick={erase}
+        disabled={confirmation !== "DELETE" || pending}>{pending ? "Deleting…" : "Delete permanently"}</button>}
+    </div>
+  </WorkspaceDialog>;
 }
 
 export default function CustomerOverview() {
   const { user } = useAuth();
-  const showActions = user?.platform_role === "OWNER";
+  const canManageAccess = user?.platform_role === "OWNER";
   const [plan, setPlan] = useState<PlanFilter>("all");
   const [cursors, setCursors] = useState<string[]>([]);
   const [result, setResult] = useState<PlatformCustomerPage | null>(null);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [target, setTarget] = useState<PlatformCustomer | null>(null);
+  const [deletionTarget, setDeletionTarget] = useState<PlatformCustomer | null>(null);
   const [actionError, setActionError] = useState("");
   const [saving, setSaving] = useState(false);
   const restore = target?.status === "REVOKED";
@@ -222,12 +318,13 @@ export default function CustomerOverview() {
     <div className="workspace-panel-body space-y-4">
       {error ? <p className="workspace-empty" role="alert">{error}</p>
         : !result ? <p className="workspace-empty" role="status">Loading customers…</p>
-        : result.items.length ? <div className="design-table workspace-table-scroll" role="region" aria-label="Customer account details" tabIndex={0}>
+        : result.items.length ? <div className={`design-table workspace-table-scroll ${styles.customerTable}`} role="region" aria-label="Customer account details" tabIndex={0}>
           <table aria-label="Customers">
-            <thead><tr>{["Account", "Owner", "Created", "Active users", "Onboarding", "Subscription", "Details"].map(column =>
-              <th scope="col" key={column}>{column}</th>)}{showActions && <th scope="col">Access</th>}</tr></thead>
-            <tbody>{result.items.map(customer => <CustomerRow key={customer.account_id} customer={customer} showActions={showActions}
-              ownAccount={customer.account_id === user?.account_id} onChangeAccess={() => { setActionError(""); setTarget(customer); }} />)}</tbody>
+            <thead><tr>{["Account", "Owner", "Created / started", "Active users", "Onboarding", "Subscription", "Actions"].map(column =>
+              <th scope="col" key={column} className={column === "Active users" ? styles.userCount : undefined}>{column}</th>)}</tr></thead>
+            <tbody>{result.items.map(customer => <CustomerRow key={customer.account_id} customer={customer} canManageAccess={canManageAccess}
+              ownAccount={customer.account_id === user?.account_id} onChangeAccess={() => { setActionError(""); setTarget(customer); }}
+              deletionReady={!!result.deletion_ready} onDelete={() => setDeletionTarget(customer)} />)}</tbody>
           </table>
         </div> : <p className="workspace-empty">No customer accounts match this filter.</p>}
       {(cursors.length > 0 || result?.next_cursor) && <nav className="flex flex-wrap items-center gap-3" aria-label="Customer pages">
@@ -255,5 +352,7 @@ export default function CustomerOverview() {
         </button>
       </div>
     </WorkspaceDialog>
+    {deletionTarget && <CustomerDeletionDialog customer={deletionTarget} onClose={() => setDeletionTarget(null)}
+      onDeleted={() => { setDeletionTarget(null); setCursors([]); refresh(); }} />}
   </section>;
 }

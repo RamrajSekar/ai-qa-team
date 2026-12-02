@@ -22,9 +22,16 @@ from app.routes import jira_routes
 from app.routes import billing_routes
 from app.services import approved_visual_execution
 from app.services.visual_batch_service import visual_batches
+from app.services.customer_deletion_fence import CustomerDeletionFence
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.features.platform_customer_deletion and any((
+        settings.features.native_execution, settings.features.approved_visual_run_execution,
+        settings.features.visual_runner_lab, settings.features.visual_runner_batches,
+        settings.features.approved_workflow_worker, settings.features.knowledge_media_processing,
+    )):
+        raise RuntimeError("Disable background execution features before starting customer deletion maintenance.")
     # --- Startup ---
     try:
         print("🚀 App starting – creating MongoDB indexes")
@@ -44,10 +51,10 @@ async def lifespan(app: FastAPI):
         logger.info(f"⚠️ Redis connection skipped or failed: {e}")
 
     recovery = None
-    if settings.app_env.lower() in {'development', 'local', 'test'}:
+    if not settings.features.platform_customer_deletion and settings.app_env.lower() in {'development', 'local', 'test'}:
         visual_batches.stopping = False
         visual_batches.task = asyncio.create_task(visual_batches.run())
-    if settings.features.visual_runner_lab and settings.app_env.lower() in {'development', 'local', 'test'}:
+    if not settings.features.platform_customer_deletion and settings.features.visual_runner_lab and settings.app_env.lower() in {'development', 'local', 'test'}:
         recovery = asyncio.create_task(visual_lab.recover())
     try:
         yield  # hand control back to FastAPI while app runs
@@ -71,6 +78,8 @@ app.include_router(jira_routes.router)
 
 # ✅ Register global middleware
 app.middleware("http")(jwt_exception_handler)
+if settings.features.platform_customer_deletion:
+    app.add_middleware(CustomerDeletionFence, database=db)
 
 # ✅ CORS Setup
 local_origins = [

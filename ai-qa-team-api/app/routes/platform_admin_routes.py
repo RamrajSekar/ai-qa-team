@@ -1,15 +1,28 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 
 from app.models.prompt_registry_model import PromptDraftCreate, PromptDraftUpdate
 from app.db.connection import db
+from app.config import settings
+from app.services.customer_deletion import erase_customer, review_customer_deletion
+from app.services.customer_deletion_fence import maintenance_status
 from app.services.platform_customers import list_customers, set_customer_access
 from app.services.prompt_registry_service import activate_version, create_draft, get_prompt_definition, list_prompts, list_versions, update_draft
 from app.utils.safe_validation_route import SafeValidationRoute
 from app.utils.platform_authorization import require_platform_admin, require_platform_owner
 
 router = APIRouter(prefix="/platform-admin", tags=["Platform Administration"], route_class=SafeValidationRoute)
+
+
+class CustomerDeletionConfirmation(BaseModel):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def require_customer_deletion():
+    if not settings.features.platform_customer_deletion:
+        raise HTTPException(404, "Permanent customer deletion is unavailable.")
 
 
 @router.get("")
@@ -26,7 +39,10 @@ async def get_customers(
     current_user=Depends(require_platform_admin),
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    return await list_customers(db, after=after, limit=limit, plan=plan)
+    page = await list_customers(db, after=after, limit=limit, plan=plan)
+    if settings.features.platform_customer_deletion and current_user.get("platform_role") == "OWNER":
+        page["deletion_ready"] = (await maintenance_status(db))["mode"] == "paused"
+    return page
 
 
 @router.patch("/customers/{account_id}/access/{action}")
@@ -36,6 +52,19 @@ async def change_customer_access(
     current_user=Depends(require_platform_owner),
 ):
     return await set_customer_access(db, account_id, actor=current_user, revoke=action == "revoke")
+
+
+@router.get("/customers/{account_id}/deletion", dependencies=[Depends(require_customer_deletion)])
+async def get_customer_deletion(account_id: str, response: Response, current_user=Depends(require_platform_owner)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await review_customer_deletion(db, account_id, current_user)
+
+
+@router.delete("/customers/{account_id}/deletion", dependencies=[Depends(require_customer_deletion)])
+async def delete_customer(account_id: str, body: CustomerDeletionConfirmation, response: Response,
+                          current_user=Depends(require_platform_owner)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await erase_customer(db, account_id, current_user, body.digest)
 
 
 @router.get("/prompts")

@@ -11,7 +11,7 @@ from app.utils.mongo_helper import serialize_public_user
 from app.utils.auth_cookies import clear_auth_cookies, set_access_cookie, set_auth_cookies
 import jwt
 from app.utils.auth_dependency import get_current_user, role_required, extract_token
-from app.utils.jwt_handler import create_access_token, decode_token, create_refresh_token, session_matches
+from app.utils.jwt_handler import create_access_token, decode_token, create_refresh_token, initial_session_version, session_matches
 from datetime import datetime, timezone
 from app.models.subscription import Subscription
 from app.services.sync_usage import sync_usage
@@ -124,6 +124,7 @@ async def verify_email(body: PasswordFromLink):
             "role": "admin",
             "platform_role": "NONE",
             "email_verified_at": datetime.now(timezone.utc),
+            "session_version": initial_session_version(),
             "subscription": subscription_dict,
             "onboarding":onboarding.model_dump(),
             "created_at": datetime.now(timezone.utc),
@@ -313,6 +314,7 @@ async def oauth_callback(request: Request, provider: str):
 
             # 🔥 ADD REQUIRED METADATA
             user_doc["created_at"] = datetime.utcnow()
+            user_doc["session_version"] = initial_session_version()
 
             user_doc["integrations"] = {provider: integration_data}
 
