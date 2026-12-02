@@ -1,11 +1,13 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query, Response
 
 from app.models.prompt_registry_model import PromptDraftCreate, PromptDraftUpdate
 from app.db.connection import db
-from app.services.platform_customers import list_customers
+from app.services.platform_customers import list_customers, set_customer_access
 from app.services.prompt_registry_service import activate_version, create_draft, get_prompt_definition, list_prompts, list_versions, update_draft
 from app.utils.safe_validation_route import SafeValidationRoute
-from app.utils.platform_authorization import require_platform_admin
+from app.utils.platform_authorization import require_platform_admin, require_platform_owner
 
 router = APIRouter(prefix="/platform-admin", tags=["Platform Administration"], route_class=SafeValidationRoute)
 
@@ -20,10 +22,20 @@ async def get_customers(
     response: Response,
     after: str | None = Query(default=None, max_length=128),
     limit: int = Query(default=25, ge=1, le=50),
+    plan: Literal["free", "paid"] | None = None,
     current_user=Depends(require_platform_admin),
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    return await list_customers(db, after=after, limit=limit)
+    return await list_customers(db, after=after, limit=limit, plan=plan)
+
+
+@router.patch("/customers/{account_id}/access/{action}")
+async def change_customer_access(
+    account_id: str,
+    action: Literal["revoke", "restore"],
+    current_user=Depends(require_platform_owner),
+):
+    return await set_customer_access(db, account_id, actor=current_user, revoke=action == "revoke")
 
 
 @router.get("/prompts")
