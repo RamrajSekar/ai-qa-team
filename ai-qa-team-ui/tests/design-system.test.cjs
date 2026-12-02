@@ -48,6 +48,19 @@ async function fixture(t, { step, owner = true, authenticated = true } = {}) {
     if (url.pathname === '/projects/P1/knowledge') json = { sources: [], versions: [], active_version_id: null };
     if (url.pathname.startsWith('/environments')) json = [{ env_id: 'ENV1', env_type: 'qa', base_url: 'https://qa.example.test', project_id: 'P1', credentials: [], variables: {}, created_at: '2026-11-01' }];
     if (url.pathname === '/platform-admin/prompts') json = [definition];
+    if (url.pathname === '/platform-admin/customers') {
+      json = url.searchParams.has('after') ? {
+        items: [{ account_id: 'ACC_2', name: null, status: 'ACTIVE', setup_status: 'PENDING', onboarding_status: null, owner: null, active_users: 1, subscription: null }],
+        next_cursor: null,
+      } : {
+        items: [{ account_id: 'ACC_1', name: 'Customer One', status: 'ACTIVE', setup_status: 'COMPLETE', onboarding_status: 'in_progress',
+          owner: { name: 'Account Owner', email: 'owner@example.test' }, active_users: 3,
+          subscription: { plan: 'team', status: 'active', billing_status: 'active', ai_period: { end: '2027-01-01T00:00:00Z' },
+            ai_usage: { managed_ai_credits: { used: 20, limit: 500 }, byok_ai_requests: { used: 4, limit: 500 } },
+            workspace_usage: { projects: { used: 2, limit: 5 } } } }],
+        next_cursor: 'ACC_1',
+      };
+    }
     if (url.pathname === '/platform-admin/prompts/LEGACY_STORY_SCENARIOS') json = definition;
     if (url.pathname === '/platform-admin/prompts/LEGACY_STORY_SCENARIOS/versions') {
       if (req.method() === 'POST') { json = { version: 1, status: 'DRAFT', system_prompt: definition.active.system_prompt, created_by: user.email, created_at: '2026-11-12' }; versions.push(json); }
@@ -73,6 +86,31 @@ async function fits(page) {
   }
 }
 async function shot(page, name) { await page.screenshot({ path: path.join(evidence, name + '.png'), fullPage: true }); }
+
+test('platform customer dashboard displays account metrics and pages without granting project access', async t => {
+  const { page, calls } = await fixture(t);
+  await page.goto(base + '/platform-admin');
+  const first = page.getByRole('row').filter({ hasText: 'Customer One' });
+  await first.getByText('owner@example.test', { exact: true }).waitFor();
+  for (const label of ['3', 'In progress', 'Team', '20 / 500', '4 / 500', '2 / 5']) {
+    await first.getByText(label, { exact: true }).waitFor();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fits(page);
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByText('Account setup pending', { exact: true }).waitFor();
+  await page.getByText('Account billing unavailable', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Previous', exact: true }).click();
+  await first.waitFor();
+  assert.ok(calls.filter(([, route]) => route === '/platform-admin/customers').every(([method]) => method === 'GET'));
+});
+
+test('account members cannot load the platform customer directory', async t => {
+  const { page, calls } = await fixture(t, { owner: false });
+  await page.goto(base + '/platform-admin');
+  await page.getByText('Platform administration unavailable', { exact: true }).waitFor();
+  assert.equal(calls.some(([, route]) => route === '/platform-admin/customers'), false);
+});
 
 test('onboarding supports failure recovery, five steps, keyboard focus and nested environment dialog', async t => {
   const { page, calls } = await fixture(t, { step: 1 });
