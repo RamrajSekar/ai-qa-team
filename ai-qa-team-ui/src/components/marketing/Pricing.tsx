@@ -125,7 +125,6 @@ export default function Pricing({ workspace = false }: { workspace?: boolean }) 
       <div><dt>Managed or BYOK?</dt><dd>Managed uses our AI connection. BYOK uses your supported provider key, with provider charges paid separately. They are choices within an account plan.</dd></div>
       <div><dt>What counts as an AI request?</dt><dd>One generation, analysis or question can produce multiple items. Requests are not tokens; manual editing and human review use no AI request.</dd></div>
       <div><dt>Is automation included?</dt><dd>Automated browser execution is a future optional add-on. Recording uploads are not included.</dd></div>
-      {!workspace && <div><dt>Can I upgrade now?</dt><dd>{catalog?.billing_enabled ? "Account administrators can open checkout from account plans. Plans activate only after payment confirmation." : "Paid plans are in preparation. This page does not collect payment, change your subscription or update existing account limits."}</dd></div>}
     </dl>
   </section>;
 }

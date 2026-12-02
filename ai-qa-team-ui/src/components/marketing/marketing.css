@@ -144,6 +144,7 @@
 .lp-pricing-table-scroll th,.lp-pricing-table-scroll td { padding:15px 18px; border-bottom:1px solid var(--lp-border); text-align:right; white-space:nowrap; }
 .lp-pricing-table-scroll th:first-child { text-align:left; }
 .lp-pricing-table-scroll thead { background:var(--lp-soft); }
+.lp-pricing-table-scroll thead th { font-weight:700; }
 .lp-pricing-table-scroll tbody th { font-weight:500; }
 .lp-pricing-table-scroll tr:last-child th,.lp-pricing-table-scroll tr:last-child td { border-bottom:0; }
 .lp-pricing-extras { margin-top:48px; padding:28px; border-radius:14px; background:var(--lp-soft); }
