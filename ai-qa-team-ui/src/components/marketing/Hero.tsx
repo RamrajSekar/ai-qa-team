@@ -15,7 +15,7 @@ export default function Hero() {
         <div className="lp-actions"><MarketingWorkspaceLink /><Link className="lp-button lp-secondary" href="/pricing">View pricing</Link></div>
         <p className="lp-note">You review the knowledge. You approve the tests.</p>
       </div>
-      <figure className="lp-control"><figcaption className="lp-eyebrow">Illustrative workflow</figcaption><div className="lp-prompt">“Only managers can approve a refund.”</div><ol className="lp-flow"><li><span>01</span>Capture the product rule</li><li><span>02</span>Check the story for missing details</li><li><span>03</span>Draft scenarios and test steps</li><li><span>04</span>Your team reviews and approves</li></ol></figure>
+      <figure className="lp-control"><figcaption className="lp-eyebrow">Illustrative workflow</figcaption><div className="lp-prompt">“Only managers can approve a refund.”</div><ol className="lp-flow"><li><span>01</span>Capture the product rule</li><li><span>02</span>Check the story for missing details</li><li><span>03</span>Draft scenarios and test steps</li><li><span>04</span>Your team reviews and approves</li><li><span>05</span>Run tests manually and record results</li></ol></figure>
     </section>
   </>;
 }
