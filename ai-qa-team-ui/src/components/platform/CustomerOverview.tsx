@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Eye, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
+import { Eye, Mail, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
 import { apiFetch } from "@/utils/api";
@@ -52,8 +52,8 @@ function SubscriptionSummary({ subscription, includeBillingDetails = false }: {
   </>;
 }
 
-function CustomerDetails({ subscription, ownerEmail }: {
-  subscription: PlatformCustomer["subscription"]; ownerEmail?: string | null;
+function CustomerDetails({ accountName, subscription, ownerEmail }: {
+  accountName: string; subscription: PlatformCustomer["subscription"]; ownerEmail?: string | null;
 }) {
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
@@ -87,31 +87,38 @@ function CustomerDetails({ subscription, ownerEmail }: {
           pinned.current = true;
         }
       }}><Eye size={17} aria-hidden="true" /></button>
-    <div ref={panel} id={id} popover="auto" role="region" aria-label="Account details"
-      className="fixed inset-auto m-0 max-h-[calc(100dvh-24px)] w-[min(18rem,calc(100vw-24px))] overflow-auto rounded-xl border border-[var(--ws-border)] bg-[var(--ws-surface)] p-4 text-[var(--ws-text)] shadow-lg">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <p className="font-semibold">Account details</p>
-        <button type="button" className="workspace-button" onClick={() => {
+    <div ref={panel} id={id} popover="auto" role="region" aria-labelledby={`${id}-title`} className={styles.detailsPanel}>
+      <div className={styles.detailsHeader}>
+        <h3 id={`${id}-title`} className={styles.detailsTitle}>{accountName}</h3>
+        <button type="button" className="workspace-button shrink-0" onClick={() => {
           panel.current?.hidePopover();
           pinned.current = false;
           trigger.current?.focus();
         }}>Close</button>
       </div>
-      {ownerEmail && <dl className="mb-3">
-        <dt className="workspace-row-subtitle">Owner email</dt>
-        <dd className="[overflow-wrap:anywhere]">{ownerEmail}</dd>
-      </dl>}
-      {subscription ? <>
-        <p className="mb-2 border-t border-[var(--ws-border)] pt-3 font-semibold">Subscription</p>
-        <SubscriptionSummary subscription={subscription} includeBillingDetails />
-        {subscription.plan && subscription.plan !== "free" && !subscription.cancel_at && !subscription.renews_at &&
-          <p className="workspace-row-subtitle">Renewal date unavailable</p>}
-        <p className="mb-2 mt-3 border-t border-[var(--ws-border)] pt-3 font-semibold">AI usage</p>
-        <UsageList labels={aiLabels} metrics={subscription.ai_usage} />
-        {subscription.ai_period && <p className="workspace-row-subtitle mt-1">Resets {utcDate.format(new Date(subscription.ai_period.end))} UTC</p>}
-        <p className="mb-2 mt-3 border-t border-[var(--ws-border)] pt-3 font-semibold">Workspace usage</p>
-        <UsageList labels={resourceLabels} metrics={subscription.workspace_usage} />
-      </> : <p className="workspace-row-subtitle">Account billing unavailable</p>}
+      {ownerEmail && <p className={styles.detailsEmail}>
+        <Mail size={15} aria-hidden="true" />
+        <span><span className="sr-only">Owner email </span>{ownerEmail}</span>
+      </p>}
+      <section className={styles.detailsSection}>
+        <h4 className={styles.sectionTitle}>Subscription</h4>
+        {subscription ? <div>
+          <SubscriptionSummary subscription={subscription} includeBillingDetails />
+          {subscription.plan && subscription.plan !== "free" && !subscription.cancel_at && !subscription.renews_at &&
+            <p className="workspace-row-subtitle">Renewal date unavailable</p>}
+        </div> : <p className="workspace-row-subtitle">Account billing unavailable</p>}
+      </section>
+      {subscription && <>
+        <section className={`${styles.detailsSection} ${styles.aiUsage}`}>
+          <h4 className={styles.sectionTitle}>AI usage</h4>
+          <UsageList labels={aiLabels} metrics={subscription.ai_usage} />
+          {subscription.ai_period && <p className="workspace-row-subtitle">Resets {utcDate.format(new Date(subscription.ai_period.end))} UTC</p>}
+        </section>
+        <section className={`${styles.detailsSection} ${styles.workspaceUsage}`}>
+          <h4 className={styles.sectionTitle}>Workspace usage</h4>
+          <UsageList labels={resourceLabels} metrics={subscription.workspace_usage} />
+        </section>
+      </>}
     </div>
   </div>;
 }
@@ -121,6 +128,7 @@ function CustomerRow({ customer, canManageAccess, ownAccount, onChangeAccess, de
   deletionReady: boolean; onDelete: () => void;
 }) {
   const { subscription, owner } = customer;
+  const accountName = customer.name || "Unnamed account";
   const paid = subscription?.plan ? paidPlans.has(subscription.plan) : false;
   const startedAt = subscription?.started_at;
   const recordedActivation = subscription?.activation_recorded_at;
@@ -136,7 +144,7 @@ function CustomerRow({ customer, canManageAccess, ownAccount, onChangeAccess, de
     : !deletionReady ? "Permanent deletion requires a paused maintenance window." : undefined;
   return <tr>
     <td className="min-w-32">
-      <strong>{customer.name || "Unnamed account"}</strong>
+      <strong>{accountName}</strong>
       {customer.status !== "ACTIVE" && <p className="workspace-row-subtitle">{label(customer.status)}</p>}
     </td>
     <td className="min-w-40">
@@ -153,7 +161,7 @@ function CustomerRow({ customer, canManageAccess, ownAccount, onChangeAccess, de
     </td>
     <td>
       <div className={styles.actions}>
-        <CustomerDetails subscription={subscription} ownerEmail={owner?.email} />
+        <CustomerDetails accountName={accountName} subscription={subscription} ownerEmail={owner?.email} />
         {canManageAccess && <>
           <button type="button" className={styles.iconButton} aria-label={accessLabel} aria-disabled={!!accessUnavailable}
             title={accessUnavailable || accessLabel}

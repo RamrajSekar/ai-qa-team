@@ -48,3 +48,82 @@
   outline: 2px solid var(--ws-accent);
   outline-offset: 2px;
 }
+
+.detailsPanel {
+  --usage-ai: #365993;
+  --usage-workspace: #176760;
+  position: fixed;
+  inset: auto;
+  inline-size: min(20rem, calc(100vw - 24px));
+  max-block-size: calc(100dvh - 24px);
+  margin: 0;
+  padding: 16px;
+  overflow: auto;
+  border: 1px solid var(--ws-border);
+  border-radius: 12px;
+  background: var(--ws-surface);
+  color: var(--ws-text);
+  box-shadow: 0 12px 32px #151b362e;
+}
+
+:global(html[data-workspace-theme="dark"]) .detailsPanel {
+  --usage-ai: #aac7ff;
+  --usage-workspace: #9fdad2;
+}
+
+.detailsPanel:popover-open {
+  display: grid;
+  gap: 14px;
+}
+
+.detailsHeader,
+.detailsEmail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.detailsHeader {
+  justify-content: space-between;
+}
+
+.detailsHeader .detailsTitle {
+  color: var(--ws-accent);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.detailsEmail {
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+
+.detailsEmail svg {
+  flex: none;
+  color: var(--ws-accent);
+}
+
+.detailsSection {
+  --section-color: var(--ws-accent);
+  display: grid;
+  gap: 8px;
+}
+
+.detailsSection.aiUsage {
+  --section-color: var(--usage-ai);
+}
+
+.detailsSection.workspaceUsage {
+  --section-color: var(--usage-workspace);
+}
+
+.detailsSection .sectionTitle {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--section-color) 10%, var(--ws-surface));
+  color: var(--section-color);
+  font-size: 12px;
+  font-weight: 700;
+}
