@@ -9,6 +9,7 @@ from app.config import settings
 from app.services.customer_deletion import erase_customer, review_customer_deletion
 from app.services.customer_deletion_fence import maintenance_status
 from app.services.platform_customers import list_customers, set_customer_access
+from app.services.platform_revenue import RevenueMode, revenue_summary
 from app.services.prompt_registry_service import activate_version, create_draft, get_prompt_definition, list_prompts, list_versions, update_draft
 from app.utils.safe_validation_route import SafeValidationRoute
 from app.utils.platform_authorization import require_platform_admin, require_platform_owner
@@ -28,6 +29,12 @@ def require_customer_deletion():
 @router.get("")
 async def platform_admin_dashboard(current_user=Depends(require_platform_admin)):
     return {"available_modules": ["CUSTOMERS", "PROMPT_MANAGEMENT"]}
+
+
+@router.get("/revenue")
+async def get_revenue(response: Response, mode: RevenueMode = "live", current_user=Depends(require_platform_owner)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await revenue_summary(db, mode)
 
 
 @router.get("/customers")
