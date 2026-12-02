@@ -12,6 +12,7 @@ from stripe._util import convert_to_stripe_object
 
 from app.config import FeatureFlags
 from app.services.account_usage_experience import AccountUsageExperience
+from app.services.billing.contracts import PaidInvoice
 from app.services.billing.service import timestamp
 from app.services.billing.stripe_provider import StripeProvider, plain
 from app.services.billing.upgrades import PlanUpgrades, proration
@@ -209,6 +210,76 @@ class PlanUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ended["subscription.plan"], "free")
         self.assertIsNone(ended["billing.cancel_at"])
         self.assertNotIn("subscription.usage", ended)
+
+    async def test_cancellation_and_refund_leave_the_account_ended_in_either_order(self):
+        billing = self.service.billing
+        billing.quota.transaction = self.service.quota.transaction
+        self.db["billing_payment_receipts"].find_one.return_value = {
+            "account_id": self.account["_id"], "binding_id": self.binding_id,
+        }
+        self.current["status"] = "canceled"
+
+        async def update(query, updates, **_options):
+            for key, expected in query.items():
+                parent, _, field = key.partition(".")
+                actual = self.account.get(parent, {}).get(field) if field else self.account.get(parent)
+                if (isinstance(expected, dict) and actual == expected["$ne"]) or (
+                        not isinstance(expected, dict) and actual != expected):
+                    return SimpleNamespace(matched_count=0)
+            for operator, fields in updates.items():
+                for key, value in fields.items():
+                    parent, field = key.split(".")
+                    if operator == "$set":
+                        self.account[parent][field] = value
+                    else:
+                        self.account[parent].pop(field, None)
+            return SimpleNamespace(matched_count=1)
+
+        self.db["customer_accounts"].update_one.side_effect = update
+        for refund_first in (True, False):
+            with self.subTest(refund_first=refund_first):
+                self.account["subscription"]["plan"] = "business"
+                self.account["billing"]["status"] = "active"
+                if refund_first:
+                    self.assertEqual(await billing.payment_review("evt_refund", "in_team", "refund"), {"review_required": True})
+                    self.assertEqual(self.account["billing"]["status"], "review_required")
+                await billing.subscription_changed("evt_ended", "sub_fixture")
+                if not refund_first:
+                    self.assertEqual(await billing.payment_review("evt_refund", "in_team", "refund"), {"review_required": False})
+                self.assertEqual(self.account["subscription"]["plan"], "free")
+                self.assertEqual(self.account["billing"]["status"], "ended")
+                self.assertNotIn("review_reason", self.account["billing"])
+        self.assertEqual(self.db["billing_invoice_reviews"].update_one.await_count, 2)
+        self.assertEqual(self.db["billing_state_receipts"].insert_one.await_count, 4)
+
+    async def test_new_paid_checkout_can_replace_only_a_confirmed_ended_subscription(self):
+        billing = self.service.billing
+        billing.quota.transaction = self.service.quota.transaction
+        self.account["subscription"]["plan"] = "free"
+        self.account["billing"].update(status="ended", checkout_operation="checkout_new", paid_until=self.renews + 100)
+        self.db["billing_customer_owners"].find_one.return_value = {"account_id": self.account["_id"]}
+        self.db["billing_subscriptions"].find_one.return_value = None
+        self.db["billing_checkout_operations"].find_one.return_value = {
+            "_id": "checkout_new", "price_id": "price_team", "plan": "team", "limits": {}, "monthly_cents": 4900,
+        }
+        self.provider.paid_invoice = AsyncMock(return_value=PaidInvoice("stripe", "in_new", "cus_fixture",
+            "sub_new", "price_team", 4900, 4900, "usd", self.renews, False, True, "subscription_create"))
+
+        with self.assertRaisesRegex(HTTPException, "This payment requires billing review"):
+            await billing.paid("evt_new", "in_new")
+        self.db["customer_accounts"].update_one.assert_not_awaited()
+        self.db["billing_subscriptions"].insert_one.assert_not_awaited()
+
+        async def stop(query, **_options):
+            if query["_id"] == self.binding_id:
+                return {"state": "canceled"}
+
+        self.db["billing_subscription_stops"].find_one.side_effect = stop
+        self.assertEqual(await billing.paid("evt_new", "in_new"), {"applied": True})
+        update = self.db["customer_accounts"].update_one.call_args.args[1]["$set"]
+        self.assertEqual(update["subscription.plan"], "team")
+        self.assertEqual(update["billing"]["provider_subscription_id"], "sub_new")
+        self.assertEqual(update["billing"]["paid_until"], self.renews)
 
     async def test_sandbox_status_recovers_an_existing_schedule_without_another_webhook(self):
         self.account["billing"]["provider_subscription_id"] = "sub_fixture"

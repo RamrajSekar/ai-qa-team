@@ -197,6 +197,16 @@ class BillingService:
             if not account:
                 raise HTTPException(409, "The account requires billing review.")
             binding = await self.db["billing_subscriptions"].find_one({"_id": binding_id, "account_id": owner["account_id"]}, session=session)
+            prior = account.get("billing", {})
+            prior_binding_id = prior.get("subscription_id")
+            before = account["subscription"]
+            if prior_binding_id not in (None, binding_id):
+                if (binding or invoice.reason != "subscription_create" or prior.get("status") != "ended"
+                        or before.get("plan") != "free" or prior.get("provider") != self.provider.name
+                        or prior.get("livemode") is not invoice.livemode
+                        or not await self.db["billing_subscription_stops"].find_one(
+                            {"_id": prior_binding_id, "state": {"$in": ["canceled", "incomplete_expired"]}}, session=session)):
+                    raise HTTPException(409, "This payment requires billing review.")
             if not binding:
                 operation = await self.db["billing_checkout_operations"].find_one({"_id": account.get("billing", {}).get("checkout_operation"),
                     "account_id": owner["account_id"], "customer_id": invoice.customer_id, "price_id": invoice.price_id,
@@ -209,19 +219,17 @@ class BillingService:
                     "monthly_cents": operation["monthly_cents"], "livemode": invoice.livemode}
                 await self.db["billing_subscriptions"].insert_one(binding, session=session)
                 await self.db["billing_checkout_operations"].update_one({"_id": operation["_id"]}, {"$set": {"state": "FULFILLED"}}, session=session)
-            prior = account.get("billing", {})
             if (binding["price_id"] != invoice.price_id or invoice.currency != "usd" or invoice.subtotal != binding["monthly_cents"]
-                    or invoice.amount_paid < binding["monthly_cents"] or prior.get("status") == "review_required"
-                    or prior.get("subscription_id") not in (None, binding_id)):
+                    or invoice.amount_paid < binding["monthly_cents"] or prior.get("status") == "review_required"):
                 raise HTTPException(409, "This payment requires billing review.")
-            before = account["subscription"]
             if before.get("entitlement_version") != 2 or before.get("ai_allowance_version") != 1:
                 raise HTTPException(409, "Versioned account adoption is required.")
+            prior_paid_until = prior.get("paid_until", 0) if prior_binding_id == binding_id else 0
             billing = {"provider": self.provider.name, "subscription_id": binding_id, "customer_id": invoice.customer_id,
                 "provider_subscription_id": invoice.subscription_id, "livemode": invoice.livemode, "status": "active",
-                "paid_until": max(prior.get("paid_until", 0), invoice.paid_until), "latest_paid_invoice": invoice.invoice_id,
+                "paid_until": max(prior_paid_until, invoice.paid_until), "latest_paid_invoice": invoice.invoice_id,
                 "managed_spend_required": True}
-            if prior.get("subscription_id") == binding_id:
+            if prior_binding_id == binding_id:
                 billing.update({key: prior[key] for key in ("cancel_at", "cancel_at_period_end", "started_at") if key in prior})
             if "started_at" not in billing and type(invoice.subscription_started_at) is int and 0 < invoice.subscription_started_at < invoice.paid_until:
                 billing["started_at"] = invoice.subscription_started_at
@@ -263,7 +271,10 @@ class BillingService:
                 changes["billing.status"] = "ended" if state in ("canceled", "incomplete_expired") else "past_due"
                 if state in ("canceled", "incomplete_expired"):
                     changes.update({"subscription.plan": "free", "subscription.limits": entitlement_limits(account["subscription"], "free")})
-            await self.db["customer_accounts"].update_one({"_id": account["_id"]}, {"$set": changes}, session=session)
+            update = {"$set": changes}
+            if state in ("canceled", "incomplete_expired"):
+                update["$unset"] = {"billing.review_reason": ""}
+            await self.db["customer_accounts"].update_one({"_id": account["_id"]}, update, session=session)
             await self.db["billing_state_receipts"].insert_one({"_id": identity, "account_id": account["_id"],
                 "provider_subscription_id": subscription_id, "state": state, "at": datetime.now(timezone.utc)}, session=session)
             return {"applied": True}
@@ -281,11 +292,13 @@ class BillingService:
             identity = fingerprint([self.provider.name, event_id])
             if await self.db["billing_state_receipts"].find_one({"_id": identity}, session=session):
                 return {"duplicate": True}
-            await self.db["customer_accounts"].update_one({"_id": receipt["account_id"], "billing.latest_paid_invoice": invoice_id},
+            updated = await self.db["customer_accounts"].update_one({"_id": receipt["account_id"],
+                "billing.subscription_id": receipt["binding_id"], "billing.latest_paid_invoice": invoice_id,
+                "billing.status": {"$ne": "ended"}},
                 {"$set": {"billing.status": "review_required", "billing.review_reason": reason}}, session=session)
             await self.db["billing_state_receipts"].insert_one({"_id": identity, "account_id": receipt["account_id"], "invoice_id": invoice_id,
                 "reason": reason, "at": datetime.now(timezone.utc)}, session=session)
-            return {"review_required": True}
+            return {"review_required": bool(updated.matched_count)}
         return await self.quota.transaction(apply)
 
     async def expired(self, session_id):
