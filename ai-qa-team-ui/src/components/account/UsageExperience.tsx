@@ -36,7 +36,7 @@ export default function UsageExperience({experience, onRefresh}: {experience: Ac
   const notices = experience.notices.filter(notice => !hidden.includes(notice.id));
   const timing = experience.subscription_timing;
   return <section className={styles.group} aria-label="Plan and usage updates">
-    {experience.billing_attention && <p className="workspace-notice">Billing needs attention. Existing records and manual review remain available.</p>}
+    {experience.billing_attention && <p className="workspace-notice" role="status">Billing needs attention. Existing records and manual review remain available.</p>}
     {timing?.ended ? <div className="workspace-notice" role="status">Your paid subscription ended. Your account is now on Free.</div>
       : timing?.cancel_at ? <div className="workspace-notice" role="status">
         <strong>Cancellation scheduled for {subscriptionDate(timing.cancel_at)}.</strong>{" "}

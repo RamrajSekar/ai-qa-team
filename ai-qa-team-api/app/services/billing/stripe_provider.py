@@ -57,6 +57,26 @@ class StripeProvider:
     async def price(self, price_id):
         return plain(await self.client.v1.prices.retrieve_async(price_id))
 
+    async def recent_refunds(self, customer_id, *, livemode):
+        charges = await self.client.v1.charges.list_async({
+            "customer": customer_id, "limit": 20, "expand": ["data.refunds"],
+        })
+        refunds = []
+        for charge in plain(charges)["data"]:
+            if object_id(charge.get("customer")) != customer_id or charge.get("livemode") is not livemode:
+                raise HTTPException(502, "Refund history could not be verified.")
+            expanded = charge.get("refunds")
+            if not isinstance(expanded, dict) or not isinstance(expanded.get("data"), list):
+                raise HTTPException(502, "Refund history could not be verified.")
+            for refund in expanded["data"]:
+                if (object_id(refund.get("charge")) != charge["id"] or refund.get("livemode") is not livemode
+                        or refund.get("currency") != "usd" or type(refund.get("amount")) is not int
+                        or refund["amount"] <= 0 or type(refund.get("created")) is not int
+                        or refund.get("status") not in ("pending", "requires_action", "succeeded", "failed", "canceled")):
+                    raise HTTPException(502, "Refund history could not be verified.")
+                refunds.append({"amount_cents": refund["amount"], "status": refund["status"], "created_at": refund["created"]})
+        return sorted(refunds, key=lambda refund: refund["created_at"], reverse=True)[:10]
+
     async def checkout(self, operation, customer_id):
         if settings.billing.mode == "live":
             await self.portal_policy()

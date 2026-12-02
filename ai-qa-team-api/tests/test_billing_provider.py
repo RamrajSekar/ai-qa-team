@@ -34,6 +34,42 @@ class BillingProviderTests(unittest.IsolatedAsyncioTestCase):
         digest = hmac.new(b"whsec_synthetic", str(now).encode() + b"." + body, hashlib.sha256).hexdigest()
         return body, f"t={now},v1={digest}"
 
+    async def test_customer_refunds_project_amount_and_status_in_test_mode(self):
+        refund = {"id": "re_fixture", "charge": "ch_fixture", "livemode": False, "currency": "usd",
+            "amount": 9830, "created": 1796148485, "status": "succeeded", "reason": "requested_by_customer"}
+        charge = {"id": "ch_fixture", "customer": "cus_fixture", "livemode": False, "refunds": {"data": [
+            {**refund, "amount": 500, "status": "pending", "created": refund["created"] + 1}, refund]}}
+        list_charges = AsyncMock(return_value={"data": [charge]})
+        provider = StripeProvider(client=SimpleNamespace(v1=SimpleNamespace(charges=SimpleNamespace(list_async=list_charges))))
+        self.assertEqual(await provider.recent_refunds("cus_fixture", livemode=False), [
+            {"amount_cents": 500, "status": "pending", "created_at": 1796148486},
+            {"amount_cents": 9830, "status": "succeeded", "created_at": 1796148485}])
+        list_charges.assert_awaited_once_with({"customer": "cus_fixture", "limit": 20, "expand": ["data.refunds"]})
+        for key, invalid in (("livemode", True), ("customer", "cus_other")):
+            with self.subTest(key=key):
+                list_charges.return_value = {"data": [{**charge, key: invalid}]}
+                with self.assertRaisesRegex(HTTPException, "Refund history could not be verified"):
+                    await provider.recent_refunds("cus_fixture", livemode=False)
+
+    async def test_refunds_route_uses_account_admin_and_matching_billing_mode(self):
+        from fastapi import Response
+        from app.routes import billing_routes
+
+        billing = {"provider": "stripe", "livemode": False, "customer_id": "cus_fixture"}
+        account = {"billing": billing}
+        provider = SimpleNamespace(recent_refunds=AsyncMock(return_value=[]))
+        response = Response()
+        with patch.object(billing_routes, "scoped", new_callable=AsyncMock, return_value=account) as scoped, \
+                patch.object(billing_routes.billing_providers, "resolve", return_value=provider):
+            self.assertEqual(await billing_routes.refunds(response, "owner"), {"test_mode": True, "refunds": []})
+            scoped.assert_awaited_once_with("owner", admin=True)
+            provider.recent_refunds.assert_awaited_once_with("cus_fixture", livemode=False)
+            provider.recent_refunds.reset_mock()
+            billing["livemode"] = True
+            self.assertEqual(await billing_routes.refunds(response, "owner"), {"test_mode": True, "refunds": []})
+            provider.recent_refunds.assert_not_awaited()
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+
     def test_signature_mode_version_tenant_and_staleness(self):
         provider = StripeProvider()
         event = {"id": "evt_fixture", "type": "invoice.paid", "api_version": API_VERSION, "livemode": False,
