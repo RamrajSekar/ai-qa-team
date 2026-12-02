@@ -2,7 +2,6 @@
 import Link from "next/link";
 import AIPoolUsage from "./AIPoolUsage";
 import ManageBilling from "./ManageBilling";
-import BillingRefunds from "./BillingRefunds";
 import UsageExperience, {type AccountUsageExperience} from "./UsageExperience";
 import { useFeatures } from "@/components/providers/FeatureFlagsProvider";
 import styles from "./SubscriptionUsage.module.css";
@@ -54,7 +53,6 @@ export default function SubscriptionUsage({ subscription, experience, onRefresh 
       <dl className={styles.plan}><div><dt>Plan</dt><dd><strong>{title(subscription.plan)}</strong></dd></div><div><dt>Status</dt><dd><strong className={styles.status}>{title(subscription.status)}</strong></dd></div></dl>
     </header>
 
-    <BillingRefunds />
     {experience && <UsageExperience experience={experience} onRefresh={onRefresh} />}
     {subscription.ai_allowance_version === 1 ? <section className={styles.group} aria-labelledby="ai-credit-title">
       <h3 id="ai-credit-title">AI Usage</h3><p className={styles.description}>1 unit per request. Managed and BYOK have separate account balances.</p>

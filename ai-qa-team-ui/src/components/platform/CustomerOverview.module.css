@@ -1,18 +1,3 @@
-.customerTable thead th {
-  background: var(--ws-accent-soft);
-  color: var(--ws-text);
-  white-space: nowrap;
-}
-
-.customerTable tbody tr:nth-child(even) {
-  background: color-mix(in srgb, var(--ws-soft) 65%, var(--ws-surface));
-}
-
-.customerTable tbody tr:hover,
-.customerTable tbody tr:focus-within {
-  background: var(--ws-accent-soft);
-}
-
 .userCount {
   text-align: center;
   font-variant-numeric: tabular-nums;

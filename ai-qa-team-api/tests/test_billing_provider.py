@@ -112,6 +112,7 @@ class BillingProviderTests(unittest.IsolatedAsyncioTestCase):
         provider = StripeProvider(client=SimpleNamespace(v1=SimpleNamespace(billing_portal=SimpleNamespace(
             configurations=SimpleNamespace(retrieve_async=retrieve), sessions=SimpleNamespace(create_async=create)))))
         self.assertTrue((await provider.portal("cus_fixture")).startswith("https://billing.stripe.com/"))
+        self.assertEqual(create.call_args.args[0]["return_url"], "https://example.com/settings/account/billing")
         retrieve.return_value["features"]["subscription_cancel"]["enabled"] = False
         with self.assertRaises(HTTPException): await provider.portal("cus_fixture")
         self.assertEqual(create.await_count, 1)
@@ -125,6 +126,7 @@ class BillingProviderTests(unittest.IsolatedAsyncioTestCase):
         await provider.portal("cus_fixture", cancel_subscription="sub_fixture")
         params = create.call_args.args[0]
         self.assertEqual(params["customer"], "cus_fixture")
+        self.assertEqual(params["return_url"], "https://example.com/settings/account/plans")
         self.assertEqual(params["flow_data"], {"type": "subscription_cancel",
             "subscription_cancel": {"subscription": "sub_fixture"},
             "after_completion": {"type": "redirect", "redirect": {"return_url": params["return_url"]}}})

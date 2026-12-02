@@ -87,6 +87,35 @@ async function fits(page) {
 }
 async function shot(page, name) { await page.screenshot({ path: path.join(evidence, name + '.png'), fullPage: true }); }
 
+test('workspace tables share customer table styling in light and dark mode', async t => {
+  const { page } = await fixture(t);
+  const appearance = async table => {
+    await table.waitFor();
+    const header = await table.getByRole('columnheader').first().evaluate(cell => {
+      const style = getComputedStyle(cell);
+      return [style.backgroundColor, style.color, style.fontSize, style.fontWeight, style.padding];
+    });
+    const row = table.locator('tbody tr').first();
+    await row.hover();
+    assert.equal(await row.evaluate(el => getComputedStyle(el).backgroundColor), header[0]);
+    return header;
+  };
+  for (const [label, theme] of [['Light', 'light'], ['Dark', 'dark']]) {
+    await page.goto(base + '/platform-admin');
+    await page.getByRole('button', { name: 'Account and appearance' }).click();
+    await page.getByRole('menuitemradio', { name: label, exact: true }).click();
+    await page.waitForFunction(mode => document.documentElement.dataset.workspaceTheme === mode, theme);
+    const customerStyle = await appearance(page.getByRole('table', { name: 'Customers', exact: true }));
+    await page.goto(base + '/projects/P1/stories');
+    const stories = page.getByRole('region', { name: /Story list/ });
+    assert.deepEqual(await appearance(stories.getByRole('table')), customerStyle);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fits(page);
+    assert.ok(await stories.evaluate(el => el.scrollWidth > el.clientWidth));
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  }
+});
+
 test('platform customer dashboard displays account metrics and pages without granting project access', async t => {
   const { page, calls } = await fixture(t);
   await page.goto(base + '/platform-admin');

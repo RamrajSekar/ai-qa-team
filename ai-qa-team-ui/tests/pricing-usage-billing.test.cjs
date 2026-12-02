@@ -27,6 +27,7 @@ async function fixture(t,{role='OWNER',pending=false,unauthorizedCheckout=false,
   if(path==='/account/subscription')json={billing_scope:'ACCOUNT',subscription:{...subscription,usage:{...subscription.usage,managed_ai_credits_used:threshold===80?40:50,scenarios_basic_used:1,scenarios_medium_used:2,scenarios_advanced_used:0,testcases_basic_used:1,testcases_medium_used:0,testcases_advanced_used:0}},experience:{period:{start:'2026-11-01T00:00:00Z',end:'2026-12-01T00:00:00Z',timezone:'UTC',projected:false},seats:{included:3,extra:0,purchasable:false},subscription_timing:{cancel_at:cancelAt,renews_at:cancelAt?null:renewsAt,ended},notices:dismissed.has('notice'+threshold)?[]:[{id:'notice'+threshold,metric:'managed_ai_credits',threshold,message:threshold===80?'Managed AI: at least 80% used.':'Managed AI limit reached. Manual work stays available.',used:threshold===80?40:50,limit:50}]}};
   if(path.startsWith('/account/usage/notices/')){dismissed.add(path.split('/')[4]);json={dismissed:true};}
   if(path==='/account/billing')json=status;
+  if(path==='/account/billing/refunds')json={test_mode:true,refunds:[{amount_cents:9830,status:'succeeded',created_at:1796148485}]};
   if(path==='/account/billing/portal')json={url:'https://billing.stripe.com/p/session/test-fixture'};
   if(path==='/account/billing/portal/cancel')json={url:'https://billing.stripe.com/p/session/cancel-fixture'};
   if(path==='/account/billing/upgrade/quote')json={quote_id:'b'.repeat(32),amount_due:5000,monthly_cents:14900,renews_at:1798675200};
@@ -79,7 +80,7 @@ test('current plan follows the saved subscription after checkout returns',async 
  assert.equal(await page.getByRole('button',{name:/coming soon/i}).count(),0);
  assert.equal(calls.filter(c=>c.method==='POST').length,0);
 });
-test('account pages share button colors in both themes and Account Details opens the configured portal',async t=>{
+test('account pages share button colors and Manage billing shows refunds and opens the portal',async t=>{
  const {page,calls,setPlan}=await fixture(t,{portalAvailable:true,canUpgrade:true,canCancel:true});
  setPlan('team');
  await page.route('https://billing.stripe.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Fixture billing portal</h1>'}));
@@ -94,7 +95,7 @@ test('account pages share button colors in both themes and Account Details opens
  const back=page.getByRole('link',{name:'Back to account'});
  const subscription=page.getByRole('region',{name:'Subscription & usage'});
  const viewPlans=subscription.getByRole('link',{name:'View plans'});
- const manage=subscription.getByRole('button',{name:'Manage billing',exact:true});
+ const manage=subscription.getByRole('link',{name:'Manage billing',exact:true});
  for(const [label,mode,color] of [['Dark','dark','rgb(28, 32, 42)'],['Light','light','rgb(255, 255, 255)']]){
   await page.getByRole('button',{name:'Account and appearance'}).click();
   await page.getByRole('menuitemradio',{name:label,exact:true}).click();
@@ -109,7 +110,7 @@ test('account pages share button colors in both themes and Account Details opens
   assert.notEqual(cancel[0],color);
   assert.equal(cancel[1],mode==='dark'?'rgb(255, 153, 167)':'rgb(189, 53, 72)');
   assert.equal(cancel[1],cancel[2]);
-  assert.equal(await page.getByRole('button',{name:'Manage billing',exact:true}).count(),0);
+  assert.equal(await page.getByRole('link',{name:'Manage billing',exact:true}).count(),0);
   await back.click();
   await page.mouse.move(0,0);
   assert.deepEqual(await buttonColors(manage),primary);
@@ -125,7 +126,15 @@ test('account pages share button colors in both themes and Account Details opens
  await page.getByRole('heading',{name:'Account team'}).waitFor();
  assert.equal(await teamLink.getAttribute('aria-current'),'page');
  await detailsLink.click();
+ assert.equal(await page.getByRole('region',{name:'Recent billing refunds'}).count(),0);
+ assert.equal(calls.filter(c=>c.path==='/account/billing/refunds').length,0);
  await manage.click();
+ const refunds=page.getByRole('region',{name:'Recent billing refunds'});
+ await refunds.getByText('$98.30',{exact:true}).waitFor();
+ await refunds.getByText('Refunded',{exact:true}).waitFor();
+ await refunds.getByText('Stripe test mode. No real money was refunded.').waitFor();
+ assert.equal(calls.filter(c=>c.path==='/account/billing/portal').length,0);
+ await page.getByRole('button',{name:'Open Stripe billing portal'}).click();
  await page.getByRole('heading',{name:'Fixture billing portal'}).waitFor();
  assert.equal(calls.filter(c=>c.path==='/account/billing/portal'&&c.method==='POST').length,1);
  assert.equal(calls.filter(c=>c.path==='/account/billing/checkout').length,0);
@@ -189,7 +198,7 @@ test('scheduled cancellation appears in Account Details and disables cancellatio
  await page.goto(base+'/settings/account');
  const updates=page.getByRole('region',{name:'Plan and usage updates'});
  await updates.getByRole('status').filter({hasText:'Cancellation scheduled for'}).waitFor();
- await page.getByRole('button',{name:'Manage billing'}).waitFor();
+ await page.getByRole('link',{name:'Manage billing'}).waitFor();
  await page.getByText('Business',{exact:true}).waitFor();
  assert.equal(await page.getByRole('status').filter({hasText:'Your monthly subscription renews on'}).count(),0);
  await page.getByRole('link',{name:'View plans'}).click();
@@ -197,7 +206,7 @@ test('scheduled cancellation appears in Account Details and disables cancellatio
  await business.getByText('CURRENT',{exact:true}).waitFor();
  assert.equal(await business.getByRole('button',{name:'Cancel subscription'}).count(),0);
  assert.equal(await page.getByRole('status').filter({hasText:'Cancellation scheduled for'}).count(),0);
- assert.equal(await page.getByRole('button',{name:'Manage billing'}).count(),0);
+ assert.equal(await page.getByRole('link',{name:'Manage billing'}).count(),0);
 });
 test('an active monthly plan shows its renewal date under Account Details',async t=>{
  const {page,setPlan}=await fixture(t,{portalAvailable:true,renewsAt:1798666835});

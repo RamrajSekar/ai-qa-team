@@ -39,18 +39,16 @@ export default function BillingRefunds() {
 
   if (!result || result.accountId !== accountId) return null;
   const history = result.history;
-  if (history?.refunds.length === 0) return null;
-
   return <section className={styles.group} aria-labelledby="billing-refunds-title">
-    <h3 id="billing-refunds-title">Recent billing refunds</h3>
+    <h2 id="billing-refunds-title">Recent billing refunds</h2>
     {history ? <>
       {history.test_mode && <p className={styles.note}>Stripe test mode. No real money was refunded.</p>}
-      <ul className={styles.notices}>
+      {history.refunds.length === 0 ? <p className={styles.note}>No recent refunds.</p> : <ul className={styles.notices}>
         {history.refunds.map((refund, index) => <li key={index} className={styles.usageNotice}>
           <div><strong>{money.format(refund.amount_cents / 100)}</strong><p className={styles.note}>{date.format(refund.created_at * 1000)}</p></div>
           <span>{labels[refund.status]}</span>
         </li>)}
-      </ul>
+      </ul>}
     </> : <p className={styles.note} role="status">Refund history is temporarily unavailable.</p>}
   </section>;
 }
