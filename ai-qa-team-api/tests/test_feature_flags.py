@@ -21,7 +21,8 @@ TEST_ENV = {
 # Override all feature env values, even if a developer enables them locally.
 OFF = ["jira_story_import", "knowledge_ask", "knowledge_uploads", "knowledge_media_processing", "knowledge_image_interpretation", "test_design_admin_review", "manual_test_results", "automation_execution_ui", "separate_ai_allowances", "account_invitation_email", "test_execution_ui", "account_subscriptions", "customer_accounts", "visual_runner_lab", "visual_runner_batches", "approved_visual_run_admission", "approved_visual_run_execution", "approved_workflow_worker", "bug_reproduction_ui", "repository_ui", "reusable_workflows", "product_knowledge", "story_analysis", "story_management", "scenario_generation", "test_generation", "recorder",
        "native_execution", "jira_trigger", "failure_diagnostics", "self_healing",
-       "playwright_repo_adapter", "selenium_repo_adapter"]
+       "playwright_repo_adapter", "selenium_repo_adapter", "platform_customer_deletion", "managed_spend_guard",
+       "billing_checkout", "billing_plan_upgrades"]
 ON = ["repository_discovery", "test_registry", "test_data_generation"]
 EXPECTED = {**dict.fromkeys(OFF, False), **dict.fromkeys(ON, True)}
 TEST_ENV.update({f"FEATURES__{key.upper()}": str(value) for key, value in EXPECTED.items()})

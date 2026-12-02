@@ -18,6 +18,7 @@ ACCOUNT_FIELDS = (
     "subscription.plan", "subscription.status", "subscription.entitlement_version",
     "subscription.ai_allowance_version", "subscription.ai_usage_period_start",
     "billing.status", "billing.paid_until", "billing.cancel_at", "billing.cancel_at_period_end", "billing.checkout_operation",
+    "billing.subscription_id", "billing.started_at",
 )
 ACCOUNT_PROJECTION = {
     field: 1 for field in (
@@ -57,7 +58,11 @@ def _metric(subscription, key):
     }
 
 
-def _subscription(account):
+def _utc(value):
+    return value.replace(tzinfo=value.tzinfo or timezone.utc) if isinstance(value, datetime) else None
+
+
+def _subscription(account, activation_recorded_at):
     stored = account.get("subscription")
     if account.get("billing_version") != 1 or not isinstance(stored, dict):
         return None
@@ -82,10 +87,30 @@ def _subscription(account):
         "paid_until": paid_until,
         "cancel_at": cancel_at,
         "renews_at": renews_at,
+        "started_at": (_count(billing.get("started_at")) or None) if sub.get("plan") in PAID_PLANS else None,
+        "activation_recorded_at": activation_recorded_at,
         "ai_period": experience["period"],
         "ai_usage": {metric: _metric(sub, metric) for metric in ai_metrics},
         "workspace_usage": {metric: _metric(sub, metric) for metric in RESOURCE_METRICS},
     }
+
+
+async def _recorded_activations(database, accounts):
+    # Receipts predate the stored provider start date. Scope the fallback to the current binding.
+    pairs = []
+    for account in accounts:
+        billing = account.get("billing") or {}
+        binding_id = billing.get("subscription_id")
+        if (account.get("billing_version") == 1 and (account.get("subscription") or {}).get("plan") in PAID_PLANS
+                and binding_id and not _count(billing.get("started_at"))):
+            pairs.append({"account_id": account["_id"], "binding_id": binding_id})
+    if not pairs:
+        return {}
+    rows = await database["billing_payment_receipts"].aggregate([
+        {"$match": {"$or": pairs, "invoice.reason": "subscription_create", "at": {"$type": "date"}}},
+        {"$group": {"_id": "$account_id", "at": {"$min": "$at"}}},
+    ]).to_list(len(pairs))
+    return {row["_id"]: _utc(row["at"]) for row in rows}
 
 
 async def list_customers(database, *, after, limit, plan=None):
@@ -112,20 +137,19 @@ async def list_customers(database, *, after, limit, plan=None):
         {"$group": {"_id": "$account_id", "count": {"$sum": 1}}},
     ]).to_list(len(accounts))
     active_users = {row["_id"]: row["count"] for row in counts}
+    activations = await _recorded_activations(database, accounts)
 
     items = []
     for account in accounts:
         account_id = account["_id"]
         owner = by_owner.get((account_id, str(account.get("owner_user_id"))))
-        created_at = account.get("created_at")
         billing = account.get("billing") or {}
         subscription = account.get("subscription") or {}
         items.append({
             "account_id": account_id,
             "name": _text(account.get("name")),
             "status": _text(account.get("status")),
-            "created_at": (created_at.replace(tzinfo=created_at.tzinfo or timezone.utc)
-                           if isinstance(created_at, datetime) else None),
+            "created_at": _utc(account.get("created_at")),
             "setup_status": _text(account.get("setup_status")),
             "onboarding_status": _text(((owner or {}).get("onboarding") or {}).get("onboarding_status")),
             "owner": {"name": _text(owner.get("name")), "email": _text(owner.get("email"))} if owner else None,
@@ -133,7 +157,7 @@ async def list_customers(database, *, after, limit, plan=None):
             "can_revoke": (account.get("status") == "ACTIVE" and account.get("billing_version") == 1
                            and subscription.get("plan") == "free"
                            and billing.get("status") in REVOKABLE_BILLING_STATES and billing.get("checkout_operation") is None),
-            "subscription": _subscription(account),
+            "subscription": _subscription(account, activations.get(account_id)),
         })
     return {"items": items, "next_cursor": accounts[-1]["_id"] if len(rows) > limit else None}
 

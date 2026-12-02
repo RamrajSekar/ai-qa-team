@@ -150,11 +150,18 @@ class StripeProvider:
         price_id = object_id(((line.get("pricing") or {}).get("price_details") or {}).get("price"))
         if line.get("quantity") != 1 or not price_id or ((line.get("parent") or {}).get("subscription_item_details") or {}).get("proration"):
             raise HTTPException(409, "This invoice requires billing review.")
-        return PaidInvoice(self.name, invoice_id, object_id(invoice.get("customer")), subscription_id,
+        start = subscription.get("start_date")
+        customer_id = object_id(invoice.get("customer"))
+        verified_start = (start if type(start) is int and start > 0
+                          and subscription.get("id") == subscription_id
+                          and customer_id and object_id(subscription.get("customer")) == customer_id
+                          and type(invoice.get("livemode")) is bool
+                          and subscription.get("livemode") is invoice.get("livemode") else None)
+        return PaidInvoice(self.name, invoice_id, customer_id, subscription_id,
             price_id, invoice.get("amount_paid", 0), invoice.get("subtotal", 0), invoice.get("currency", ""),
             line.get("period", {}).get("end", 0), bool(invoice.get("livemode")),
             object_id(subscription.get("latest_invoice")) == invoice_id and subscription.get("status") == "active",
-            invoice.get("billing_reason", ""))
+            invoice.get("billing_reason", ""), subscription_started_at=verified_start)
 
     async def invoice_for_payment(self, payment_intent_id):
         payments = plain(await self.client.v1.invoice_payments.list_async({"payment": {"type": "payment_intent", "payment_intent": payment_intent_id}, "limit": 2}))

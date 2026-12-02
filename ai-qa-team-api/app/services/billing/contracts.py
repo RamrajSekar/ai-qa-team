@@ -16,6 +16,7 @@ class PaidInvoice:
     livemode: bool
     current: bool
     reason: str
+    subscription_started_at: int | None = None
 
 
 @dataclass(frozen=True)

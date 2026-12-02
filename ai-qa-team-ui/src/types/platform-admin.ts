@@ -22,6 +22,8 @@ export interface PlatformCustomer {
     paid_until: number | null;
     cancel_at: number | null;
     renews_at: number | null;
+    started_at: number | null;
+    activation_recorded_at: string | null;
     ai_period: { end: string; projected: boolean } | null;
     ai_usage: Record<string, CustomerUsageMetric>;
     workspace_usage: Record<string, CustomerUsageMetric>;
@@ -31,6 +33,7 @@ export interface PlatformCustomer {
 export interface PlatformCustomerPage {
   items: PlatformCustomer[];
   next_cursor: string | null;
+  deletion_ready?: boolean;
 }
 
 export type PromptStatus = "DRAFT" | "ACTIVE" | "INACTIVE";
