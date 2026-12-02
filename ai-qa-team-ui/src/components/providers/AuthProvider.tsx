@@ -17,6 +17,7 @@ type AuthResponse = Awaited<ReturnType<typeof apiFetch>>;
 interface AuthContextValue {
   user: AuthUser | null;
   setUser: React.Dispatch<React.SetStateAction<AuthUser | null>>;
+  sessionLoading: boolean;
 
   authOpen: boolean;
   openAuth: (mode?: "login" | "signup") => void;
@@ -39,6 +40,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(true);
   const [authOpen, setAuthOpen] = useState(false);
   const [mode, setMode] = useState<"login" | "signup">("login");
 
@@ -84,11 +86,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Load user at startup
   useEffect(() => {
     const controller = new AbortController();
-    apiFetch("/auth/me?refresh_usage=false", { signal: controller.signal }).then(res => {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    apiFetch("/auth/me?refresh_usage=false", { cache: "no-store", signal }).then(res => {
       if (!controller.signal.aborted && res.ok && res.data?.user) {
         setUser((current) => current ?? res.data.user);
       }
-    }).catch(() => { /* The sign-in form remains available on connection failure. */ });
+    }).catch(() => { /* The sign-in form remains available on connection failure. */ }).finally(() => {
+      if (!controller.signal.aborted) setSessionLoading(false);
+    });
     return () => controller.abort();
   }, []);
 
@@ -98,6 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         setUser,
+        sessionLoading,
         authOpen,
         openAuth,
         closeAuth,

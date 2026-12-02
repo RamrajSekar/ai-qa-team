@@ -11,7 +11,7 @@ export default function AuthPageInner() {
   // login or signup
   const desiredMode = (params.get("mode") as "login" | "signup") || "login";
 
-  const { user, openAuth, switchMode } = useAuth();
+  const { user, sessionLoading, openAuth, switchMode } = useAuth();
 
   useEffect(() => {
     // Already logged in → redirect to dashboard
@@ -19,13 +19,14 @@ export default function AuthPageInner() {
       router.replace("/dashboard");
       return;
     }
+    if (sessionLoading) return;
 
     // Set the auth modal to the correct mode
     switchMode(desiredMode);
 
     // Open modal (no args)
     openAuth();
-  }, [user, router, openAuth, switchMode, desiredMode]);
+  }, [user, sessionLoading, router, openAuth, switchMode, desiredMode]);
 
   return null; // No UI, modal opens globally
 }
