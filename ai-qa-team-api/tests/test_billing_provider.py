@@ -35,7 +35,7 @@ class BillingProviderTests(unittest.IsolatedAsyncioTestCase):
         return body, f"t={now},v1={digest}"
 
     async def test_customer_refunds_project_amount_and_status_in_test_mode(self):
-        refund = {"id": "re_fixture", "charge": "ch_fixture", "livemode": False, "currency": "usd",
+        refund = {"id": "re_fixture", "charge": "ch_fixture", "customer": "cus_fixture", "currency": "usd",
             "amount": 9830, "created": 1796148485, "status": "succeeded", "reason": "requested_by_customer"}
         charge = {"id": "ch_fixture", "customer": "cus_fixture", "livemode": False, "refunds": {"data": [
             {**refund, "amount": 500, "status": "pending", "created": refund["created"] + 1}, refund]}}
@@ -50,6 +50,9 @@ class BillingProviderTests(unittest.IsolatedAsyncioTestCase):
                 list_charges.return_value = {"data": [{**charge, key: invalid}]}
                 with self.assertRaisesRegex(HTTPException, "Refund history could not be verified"):
                     await provider.recent_refunds("cus_fixture", livemode=False)
+        list_charges.return_value = {"data": [{**charge, "refunds": {"data": [{**refund, "charge": "ch_other"}]}}]}
+        with self.assertRaisesRegex(HTTPException, "Refund history could not be verified"):
+            await provider.recent_refunds("cus_fixture", livemode=False)
 
     async def test_refunds_route_uses_account_admin_and_matching_billing_mode(self):
         from fastapi import Response
