@@ -1,4 +1,35 @@
 export type PlatformRole = "OWNER" | "ADMIN" | "NONE";
+export interface CustomerUsageMetric {
+  used: number | null;
+  limit: number | null;
+  unlimited: boolean;
+}
+
+export interface PlatformCustomer {
+  account_id: string;
+  name: string | null;
+  status: string | null;
+  setup_status: string | null;
+  onboarding_status: string | null;
+  owner: { name: string | null; email: string | null } | null;
+  active_users: number;
+  subscription: {
+    plan: string | null;
+    status: string | null;
+    billing_status: string | null;
+    paid_until: number | null;
+    cancel_at: number | null;
+    ai_period: { end: string; projected: boolean } | null;
+    ai_usage: Record<string, CustomerUsageMetric>;
+    workspace_usage: Record<string, CustomerUsageMetric>;
+  } | null;
+}
+
+export interface PlatformCustomerPage {
+  items: PlatformCustomer[];
+  next_cursor: string | null;
+}
+
 export type PromptStatus = "DRAFT" | "ACTIVE" | "INACTIVE";
 
 export interface PromptVersion {

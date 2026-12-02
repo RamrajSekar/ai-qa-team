@@ -1,6 +1,22 @@
 import Link from "next/link";
 import PlatformAdminGuard from "@/components/platform/PlatformAdminGuard";
+import CustomerOverview from "@/components/platform/CustomerOverview";
 
 export default function PlatformAdminPage() {
-  return <PlatformAdminGuard><div className="workspace-page-header"><div><p className="workspace-eyebrow">Control plane</p><h1>Platform Administration</h1><p className="workspace-description">Manage AI QA Team platform operations.</p></div></div><section className="workspace-panel"><div className="workspace-panel-header"><h2>Available now</h2></div><div className="workspace-panel-body"><div className="workspace-row"><Link className="workspace-summary-link min-w-0" href="/platform-admin/prompts"><div><p className="workspace-row-title">Prompt Management</p><p className="workspace-row-subtitle">Manage immutable platform prompt versions and activation.</p></div></Link><span aria-hidden="true">→</span></div></div></section><section className="workspace-panel"><div className="workspace-panel-header"><h2>Future platform modules</h2></div><div className="platform-future-grid">{["Customers","Customer Onboarding","Subscriptions","Usage","Projects Overview","Platform Settings"].map((item) => <span className="workspace-badge" key={item}>{item}</span>)}</div></section></PlatformAdminGuard>;
+  return <PlatformAdminGuard>
+    <div className="workspace-page-header"><div><h1>Platform Administration</h1></div></div>
+    <CustomerOverview />
+    <section className="workspace-panel">
+      <div className="workspace-panel-header"><h2>Platform tools</h2></div>
+      <div className="workspace-panel-body">
+        <div className="workspace-row">
+          <Link className="workspace-summary-link min-w-0" href="/platform-admin/prompts">
+            <p className="workspace-row-title">Prompt Management</p>
+            <p className="workspace-row-subtitle">Manage immutable platform prompt versions and activation.</p>
+          </Link>
+          <span aria-hidden="true">→</span>
+        </div>
+      </div>
+    </section>
+  </PlatformAdminGuard>;
 }
