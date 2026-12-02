@@ -69,7 +69,7 @@ class StripeProvider:
             if not isinstance(expanded, dict) or not isinstance(expanded.get("data"), list):
                 raise HTTPException(502, "Refund history could not be verified.")
             for refund in expanded["data"]:
-                if (object_id(refund.get("charge")) != charge["id"] or refund.get("livemode") is not livemode
+                if (object_id(refund.get("charge")) != charge["id"]
                         or refund.get("currency") != "usd" or type(refund.get("amount")) is not int
                         or refund["amount"] <= 0 or type(refund.get("created")) is not int
                         or refund.get("status") not in ("pending", "requires_action", "succeeded", "failed", "canceled")):
