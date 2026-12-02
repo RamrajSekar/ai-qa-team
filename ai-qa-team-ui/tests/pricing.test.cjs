@@ -40,12 +40,13 @@ test('pricing catalog failure offers a bounded user-initiated retry',async t=>{
  restoreCatalog();await page.getByRole('button',{name:'Try again'}).click();await page.getByRole('heading',{name:'Team',exact:true}).waitFor();
 });
 
-test('landing page explains Test Design in three steps without future execution claims',async t=>{
+test('landing page explains test design through manual execution',async t=>{
  const{page}=await fixture(t);await page.goto(base+'/');
  await page.getByRole('heading',{name:'Clearer stories. Better test cases.'}).waitFor();
- assert.equal(await page.getByRole('article').count(),3);
+ assert.equal(await page.getByRole('article').count(),4);
  await page.getByRole('link',{name:'View pricing',exact:true}).waitFor();
- await page.getByText('Test Design beta. Recording uploads and general automated browser execution are not included.',{exact:true}).waitFor();
+ await page.getByRole('heading',{name:'Run tests manually',exact:true}).waitFor();
+ await page.getByText('Manual execution is available where enabled. Recording uploads and automated browser execution are planned.',{exact:true}).waitFor();
  if(process.env.MARKETING_SCREENSHOT)await page.screenshot({path:process.env.MARKETING_SCREENSHOT,fullPage:true});
  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
 });

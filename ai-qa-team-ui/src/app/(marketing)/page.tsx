@@ -6,7 +6,7 @@ import Footer from '@/components/marketing/Footer';
 
 export const metadata: Metadata = {
   title: 'AI QA Team | Clearer Stories. Better Test Cases.',
-  description: 'Teach product knowledge, find gaps in stories, and generate test cases for human review.'
+  description: 'Teach product knowledge, find gaps in stories, review test cases, and record manual test results.'
 };
 
 export default function MarketingPage() {
