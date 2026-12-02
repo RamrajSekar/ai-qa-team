@@ -22,7 +22,7 @@ export default function ScenarioTable({ scenarios, onEdit, onDelete, onView }: P
   return (
     <div className="workspace-table-scroll design-table" role="region" aria-label="Story scenarios" tabIndex={0}>
       <table className="w-full text-sm">
-        <thead className="bg-gray-100 text-gray-600 uppercase text-xs">
+        <thead>
           <tr>
             <th className="p-3 text-left">Scenario ID</th>
             <th className="p-3 text-left">Title</th>
@@ -33,7 +33,7 @@ export default function ScenarioTable({ scenarios, onEdit, onDelete, onView }: P
 
         <tbody>
           {scenarios.map((s) => (
-            <tr key={s.scenario_id} className="border-t hover:bg-gray-50">
+            <tr key={s.scenario_id}>
               <td className="p-3">{s.scenario_id}</td>
               <td className="p-3">{s.title}</td>
               <td className="p-3">{s.requirements_review_required ? `Needs review (${s.requirements_review_release})` : s.approved ? "Approved" : "Pending approval"}{["story_only_provisional","approved_story_only"].includes(s.design_basis || "") && <p>Provisional · story-only</p>}{s.target_release && <p>{s.target_release}</p>}</td>

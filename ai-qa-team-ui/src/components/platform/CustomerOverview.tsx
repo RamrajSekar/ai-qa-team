@@ -326,7 +326,7 @@ export default function CustomerOverview() {
     <div className="workspace-panel-body space-y-4">
       {error ? <p className="workspace-empty" role="alert">{error}</p>
         : !result ? <p className="workspace-empty" role="status">Loading customers…</p>
-        : result.items.length ? <div className={`design-table workspace-table-scroll ${styles.customerTable}`} role="region" aria-label="Customer account details" tabIndex={0}>
+        : result.items.length ? <div className="design-table workspace-table-scroll" role="region" aria-label="Customer account details" tabIndex={0}>
           <table aria-label="Customers">
             <thead><tr>{["Account", "Owner", "Created / started", "Active users", "Onboarding", "Subscription", "Actions"].map(column =>
               <th scope="col" key={column} className={column === "Active users" ? styles.userCount : undefined}>{column}</th>)}</tr></thead>

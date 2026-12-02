@@ -130,7 +130,7 @@ export default function StoriesPage() {
       ) : visibleStories.length === 0 ? <DesignState title={stories.length ? "No matching stories" : "No stories yet"}><p>{stories.length ? "Try a different title, ID or acceptance criterion." : "Select New Story to define your first requirement and acceptance criteria."}</p></DesignState> : (
       <div className="workspace-table-scroll design-table" role="region" aria-label="Story list; scroll horizontally for all columns" tabIndex={0}>
         <table className="w-full border-collapse">
-          <thead className="bg-gray-100 text-left text-sm text-gray-600">
+          <thead>
             <tr>
               <th className="p-3 border">Story ID</th>
               <th className="p-3 border">Title</th>
@@ -142,7 +142,7 @@ export default function StoriesPage() {
 
           <tbody>
             {visibleStories.map((story) => (
-              <tr key={story.story_id} className="hover:bg-gray-50">
+              <tr key={story.story_id}>
                 <td className="p-3 border font-medium">{story.story_id}</td>
 
                 <td className="p-3 border">
