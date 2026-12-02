@@ -109,7 +109,8 @@ class StripeProvider:
 
     async def portal(self, customer_id, *, cancel_subscription=None):
         await self.portal_policy()
-        return_url = str(settings.billing.app_origin).rstrip("/") + "/settings/account/plans"
+        return_path = "/settings/account/plans" if cancel_subscription else "/settings/account/billing"
+        return_url = str(settings.billing.app_origin).rstrip("/") + return_path
         params = {"customer": customer_id, "configuration": settings.billing.stripe_portal_configuration, "return_url": return_url}
         if cancel_subscription:
             params["flow_data"] = {"type": "subscription_cancel", "subscription_cancel": {"subscription": cancel_subscription},

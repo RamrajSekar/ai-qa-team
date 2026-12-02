@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { apiFetch } from "@/utils/api";
 import { openHostedBillingPage } from "@/utils/billing";
 import styles from "./SubscriptionUsage.module.css";
 
-export default function ManageBilling() {
+export default function ManageBilling({ portalPage = false }: { portalPage?: boolean }) {
   const { user } = useAuth();
   const accountId = (user?.account_role === "OWNER" || user?.account_role === "ADMIN") ? user.account_id : undefined;
   const [portal, setPortal] = useState<{ accountId: string; host: string } | null>(null);
@@ -26,6 +27,9 @@ export default function ManageBilling() {
   }, [accountId]);
 
   if (!portal || portal.accountId !== accountId) return null;
+  if (!portalPage) {
+    return <Link href="/settings/account/billing" className="workspace-button workspace-primary">Manage billing</Link>;
+  }
   const host = portal.host;
 
   async function manageBilling() {
@@ -45,7 +49,7 @@ export default function ManageBilling() {
   }
 
   return <div className={styles.billingAction}>
-    <button type="button" className="workspace-button workspace-primary" disabled={busy} onClick={() => void manageBilling()}>Manage billing</button>
+    <button type="button" className="workspace-button workspace-primary" disabled={busy} onClick={() => void manageBilling()}>Open Stripe billing portal</button>
     {error && <p role="alert" className={styles.warning}>{error}</p>}
   </div>;
 }
