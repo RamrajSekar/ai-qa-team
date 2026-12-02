@@ -50,6 +50,22 @@ async def status(response: Response, user=Depends(get_current_user)):
         return status
 
 
+@router.get("/account/billing/refunds")
+async def refunds(response: Response, user=Depends(get_current_user)):
+    account = await scoped(user, admin=True)
+    response.headers["Cache-Control"] = "private, no-store"
+    livemode = settings.billing.mode == "live"
+    billing = account.get("billing", {})
+    customer_id = billing.get("customer_id")
+    if billing.get("provider") != "stripe" or billing.get("livemode") is not livemode or not customer_id:
+        return {"test_mode": not livemode, "refunds": []}
+    try:
+        async with billing_providers.active("stripe") as provider:
+            return {"test_mode": not livemode, "refunds": await provider.recent_refunds(customer_id, livemode=livemode)}
+    except Exception:
+        raise HTTPException(502, "Refund history is temporarily unavailable.") from None
+
+
 @router.post("/account/billing/checkout")
 async def checkout(payload: CheckoutRequest, response: Response, user=Depends(get_current_user)):
     account = await scoped(user, admin=True)
