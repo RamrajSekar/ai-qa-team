@@ -1,10 +1,12 @@
 import Link from "next/link";
 import PlatformAdminGuard from "@/components/platform/PlatformAdminGuard";
 import CustomerOverview from "@/components/platform/CustomerOverview";
+import RevenueOverview from "@/components/platform/RevenueOverview";
 
 export default function PlatformAdminPage() {
   return <PlatformAdminGuard>
     <div className="workspace-page-header"><div><h1>Platform Administration</h1></div></div>
+    <RevenueOverview />
     <CustomerOverview />
     <section className="workspace-panel">
       <div className="workspace-panel-header"><h2>Platform tools</h2></div>
