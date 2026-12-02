@@ -71,3 +71,14 @@ class UsageExperienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(consumption_allowed(row, now=now))
         row["subscription"]["plan"] = "free"
         self.assertTrue(consumption_allowed(row, now=now))
+
+    async def test_free_account_shows_billing_alert_without_blocking_consumption(self):
+        service = AccountUsageExperience(DB())
+        sub = {"plan": "free", "status": "active"}
+        for status, expected_attention in (("review_required", True), ("past_due", True), ("ended", False)):
+            with self.subTest(status=status):
+                account = {"_id": "ACC_fixture", "subscription": sub,
+                    "billing": {"status": status, "managed_spend_required": True}}
+                _, experience = await service.view(account, {"_id": "USER_fixture"}, sub)
+                self.assertIs(experience["billing_attention"], expected_attention)
+                self.assertTrue(consumption_allowed(account))

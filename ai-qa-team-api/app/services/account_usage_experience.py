@@ -66,8 +66,10 @@ class AccountUsageExperience:
     async def view(self, account, user, subscription):
         sub, experience = usage_experience(account["_id"], subscription)
         from app.services.billing.access import consumption_allowed
-        experience["billing_attention"] = not consumption_allowed(account)
         billing = account.get("billing", {})
+        experience["billing_attention"] = (
+            billing.get("status") in ("review_required", "past_due") or not consumption_allowed(account)
+        )
         if billing.get("provider") == "stripe" and billing.get("status") in ("active", "ended"):
             from app.services.billing.registry import billing_providers
             from app.services.billing.service import BillingService
