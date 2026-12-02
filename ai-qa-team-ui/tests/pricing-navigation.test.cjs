@@ -35,3 +35,34 @@ test('anonymous pricing retains sign in and signup navigation',async t=>{
  assert.equal(await page.getByRole('link',{name:'Get started',exact:true}).getAttribute('href'),'/auth?mode=signup');
  assert.equal(await page.getByRole('link',{name:'Open workspace',exact:true}).count(),0);
 });
+
+test('landing waits for a saved session before showing its workspace action',async t=>{
+ const {page,context}=await setup(t);
+ let release, received;
+ const pending=new Promise(resolve=>{release=resolve;});
+ const requested=new Promise(resolve=>{received=resolve;});
+ t.after(release);
+ await context.route('http://feature-api.test/auth/me?refresh_usage=false',async route=>{
+  received();
+  await pending;
+  await route.fallback();
+ });
+ await page.goto(base+'/');
+ await requested;
+ const hero=page.getByRole('region',{name:/Clearer stories/});
+ assert.equal(await hero.getByRole('link',{name:'Try the workspace'}).count(),0);
+ assert.equal(await page.getByRole('link',{name:'Sign in',exact:true}).count(),0);
+ release();
+ const workspace=hero.getByRole('link',{name:'Open workspace',exact:true});
+ await workspace.waitFor();
+ assert.equal(await workspace.getAttribute('href'),'/dashboard');
+ await workspace.click();
+ await page.waitForURL('**/dashboard');
+});
+
+test('landing sends a signed-out visitor to signup',async t=>{
+ const {page}=await setup(t,true);
+ await page.goto(base+'/');
+ await page.getByRole('link',{name:'Try the workspace',exact:true}).click();
+ await page.getByRole('button',{name:'Send verification email',exact:true}).waitFor();
+});

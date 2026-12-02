@@ -26,6 +26,9 @@ test('anonymous pricing compares four account plans without checkout',async t=>{
  await page.getByText(/Live checkout is unavailable/).waitFor();
  await page.getByText(/Requests are not tokens/).waitFor();
  const comparison=page.getByRole('table');assert.match(await comparison.innerText(),/Users, including owner/);
+ const columnWeights=await comparison.getByRole('columnheader').evaluateAll(headers=>headers.map(header=>getComputedStyle(header).fontWeight));
+ assert.deepEqual(columnWeights,['700','700','700','700','700']);
+ assert.equal(await page.getByText('Can I upgrade now?',{exact:true}).count(),0);
  assert.match(await comparison.getByRole('row',{name:/Test cases/}).innerText(),/10\s+3,000\s+15,000/);
  assert.equal(calls.filter(method=>method!=='GET'&&method!=='OPTIONS').length,0);
  if(process.env.PRICING_SCREENSHOT)await page.screenshot({path:process.env.PRICING_SCREENSHOT,fullPage:true});
