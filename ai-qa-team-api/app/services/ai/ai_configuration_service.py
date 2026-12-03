@@ -51,7 +51,7 @@ async def validate_configuration(project_id: str, payload: AIConfigurationInput,
         if await guard_active(db):
             from app.services.ai.ai_usage_service import AIUsageService
             from app.services.ai.ai_usage_policy import AIOperation
-            from app.services.ai.base_provider import LLMRequest
+            from app.services.ai.openai_provider import openai_connection_test_request
             user = actor if isinstance(actor, dict) else await db["users"].find_one({"email": actor}) if actor else None
             if not user:
                 raise HTTPException(403, "An authorized account member is required to test Managed AI.")
@@ -59,7 +59,7 @@ async def validate_configuration(project_id: str, payload: AIConfigurationInput,
                 async def resolve(self, project, request):
                     return ResolvedLLMContext("MANAGED", "openai", model, provider)
             await AIUsageService(database=db, gateway=ValidationGateway()).execute(AIOperation.CONFIGURATION_VALIDATION,
-                project_id, user, LLMRequest(prompt="Reply OK", max_tokens=2))
+                project_id, user, openai_connection_test_request(model))
             return
     try:
         await provider.validate_connection(model)
