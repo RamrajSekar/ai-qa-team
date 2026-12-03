@@ -288,10 +288,15 @@ class AIConfigurationTests(unittest.IsolatedAsyncioTestCase):
             "status_code": 400,
             "body": {"error": {"type": "invalid_request_error", "code": "invalid_json_schema", "param": "response_format"}},
         })("raw provider detail must not leak")
+        request_error.request_id = "req_synthetic123"
         normalized = normalize_provider_error(request_error)
         self.assertEqual(normalized.code, "PROVIDER_REQUEST_INVALID")
         self.assertEqual(normalized.provider_error_param, "response_format")
+        self.assertEqual(normalized.provider_request_id, "req_synthetic123")
         self.assertNotIn("raw provider detail", str(normalized))
+        self.assertNotIn("req_synthetic123", str(ai_configuration_service.public_error(normalized).detail))
+        request_error.request_id = "req_invalid\nunsafe log content"
+        self.assertIsNone(normalize_provider_error(request_error).provider_request_id)
 
     def test_configuration_rejects_secret_inside_generic_configuration(self):
         with self.assertRaises(ValueError): AIConfigurationInput(provider_id="openai", mode="BYOK", model="gpt", configuration={"access_token": "bad"}, api_key="good")
