@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.config import settings
 from app.db.connection import db
@@ -15,14 +15,20 @@ class ResolvedLLMContext:
     provider: BaseAIProvider
 
 
+def managed_project_model(config: dict) -> str | None:
+    model = config.get("model")
+    # Older clients automatically saved Mini. Keep those projects on the platform default.
+    if model == "gpt-4o-mini" and not config.get("managed_model_explicit"):
+        return None
+    return model
+
+
 class LLMGateway:
     async def resolve(self, project_id: str, request: LLMRequest) -> ResolvedLLMContext:
         config = await db["ai_configurations"].find_one({"project_id": project_id, "status": "ACTIVE"})
-        if not config:
-            mode, provider_id, secret, model, provider_config = "MANAGED", "openai", settings.openai_api_key, request.model, {}
-        elif config["mode"] == "MANAGED":
+        if not config or config["mode"] == "MANAGED":
             mode, provider_id, secret = "MANAGED", "openai", settings.openai_api_key
-            model, provider_config = config.get("model"), config.get("configuration", {})
+            model, provider_config = managed_project_model(config or {}) or settings.managed_ai_model, {}
         else:
             mode, provider_id = "BYOK", config["provider_id"]
             secret = await EncryptedMongoSecretStore().get(project_id, config["credential_ref"])
@@ -34,6 +40,7 @@ class LLMGateway:
 
     async def generate_resolved(self, context: ResolvedLLMContext, request: LLMRequest) -> LLMResponse:
         from app.services.ai.managed_spend import claim_call
+        request = replace(request, model=context.model)
         await claim_call(db, context, request)
         return await context.provider.generate(request)
 

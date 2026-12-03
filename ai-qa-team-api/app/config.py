@@ -184,6 +184,7 @@ class Settings(BaseSettings):
 
     ai_provider: str = "openai"
     openai_api_key: str | None = None
+    managed_ai_model: str = "gpt-4o-mini"
     llm_secret_master_key: str | None = None
     environment_secret_master_key: str | None = None
     app_env: str = "development"

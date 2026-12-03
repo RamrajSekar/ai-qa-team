@@ -138,6 +138,72 @@ class AIConfigurationTests(unittest.IsolatedAsyncioTestCase):
         await azure.validate_connection(); generated = await azure.generate(LLMRequest(prompt="hello"))
         self.assertEqual((generated.provider_id, generated.model), ("azure_openai", "deployment"))
 
+    async def test_openai_luna_uses_bounded_chat_completion_parameters(self):
+        provider = OpenAIProvider("sk-test", "gpt-6-luna")
+        response = Mock(choices=[Mock(message=Mock(content="ok"))], usage=None)
+        provider.client.chat.completions.create = AsyncMock(return_value=response)
+        await provider.validate_connection()
+        call = provider.client.chat.completions.create.call_args.kwargs
+        self.assertEqual(call["model"], "gpt-6-luna")
+        self.assertEqual(call["max_completion_tokens"], 2)
+        self.assertEqual(call["reasoning_effort"], "none")
+        self.assertNotIn("max_tokens", call)
+        self.assertNotIn("temperature", call)
+
+        await provider.generate(LLMRequest(prompt="Example", max_tokens=40, response_schema={"type": "object"}))
+        call = provider.client.chat.completions.create.call_args.kwargs
+        self.assertEqual(call["max_completion_tokens"], 40)
+        self.assertEqual(call["response_format"]["type"], "json_schema")
+        self.assertNotIn("max_tokens", call)
+
+    def test_unqualified_managed_model_reports_an_unsupported_model(self):
+        from app.services.ai.ai_usage_policy import AIUsageError
+        from app.services.ai.managed_spend import qualified_model
+
+        with self.assertRaises(AIUsageError) as error:
+            qualified_model("unqualified-model", 40)
+        self.assertEqual(error.exception.code, "MANAGED_MODEL_UNSUPPORTED")
+
+    def test_managed_luna_reservation_and_settlement_rates(self):
+        from app.config import ManagedSpendSettings, settings
+        from app.services.ai.ai_usage_policy import AIUsageError
+        from app.services.ai.managed_spend import cost, qualified_model
+
+        limits = ManagedSpendSettings(pricing_revision="test", rates_verified=True,
+            per_request_micro_usd=214500, platform_monthly_micro_usd=1000000)
+        with patch.object(settings, "managed_spend", limits):
+            model, reservation = qualified_model("gpt-6-luna", 6000)
+            self.assertEqual(model, "gpt-6-luna")
+            self.assertEqual(reservation["reserved_micro_usd"], 214500)
+            self.assertEqual(cost(272000, 1000, reservation["rates"]), 27700)
+            self.assertEqual(cost(272001, 1000, reservation["rates"]), 55151)
+            with self.assertRaises(AIUsageError) as error:
+                qualified_model("gpt-6-luna", 6001)
+            self.assertEqual(error.exception.code, "MANAGED_REQUEST_BUDGET")
+
+    async def test_managed_default_and_explicit_model_reach_validation_and_generation(self):
+        provider = Provider()
+        provider.validate_connection = AsyncMock()
+        provider.generate = AsyncMock()
+        request = LLMRequest(prompt="synthetic", model="unrelated-request-model")
+        with patch.object(ai_configuration_service.settings, "managed_ai_model", "gpt-6-luna"), \
+                patch("app.services.ai.llm_gateway.db", self.db), \
+                patch.object(ai_configuration_service.provider_registry, "resolve", return_value=provider):
+            config = self.db["ai_configurations"]
+            config.documents.append({"project_id": "PRJ1", "status": "ACTIVE", "mode": "MANAGED", "model": "gpt-4o-mini"})
+            await LLMGateway().generate("PRJ1", request)
+            self.assertEqual(provider.generate.call_args.args[0].model, "gpt-6-luna")
+            default = AIConfigurationInput(provider_id="managed", mode="MANAGED")
+            activated = await ai_configuration_service.activate_configuration("PRJ1", default, "admin@example.com")
+            provider.validate_connection.assert_awaited_with("gpt-6-luna")
+            self.assertTrue(activated["uses_platform_model"])
+            explicit = AIConfigurationInput(provider_id="managed", mode="MANAGED", model=" gpt-4o-mini ")
+            activated = await ai_configuration_service.activate_configuration("PRJ1", explicit, "admin@example.com")
+            provider.validate_connection.assert_awaited_with("gpt-4o-mini")
+            self.assertFalse(activated["uses_platform_model"])
+            await LLMGateway().generate("PRJ1", request)
+            self.assertEqual(provider.generate.call_args.args[0].model, "gpt-4o-mini")
+
     async def test_phase_c_schema_is_strict_for_openai_and_azure_sdk_shape(self):
         schema = strict_json_schema(TestIntentV1.model_json_schema())
         objects = []

@@ -16,7 +16,7 @@ def require_configuration(*, live=False):
         raise HTTPException(503, "Billing is not configured for purchasing.")
     spend = settings.managed_spend
     if (not settings.features.managed_spend_guard or not spend.cutover_id or not spend.rates_verified
-            or not spend.models or not spend.pricing_revision or spend.per_request_micro_usd <= 0
+            or not spend.pricing_revision or spend.per_request_micro_usd <= 0
             or spend.platform_monthly_micro_usd <= 0
             or any(spend.account_monthly_micro_usd.get(plan, 0) <= 0 for plan in ("free", "team", "business"))):
         raise HTTPException(503, "Managed AI spend safeguards must be configured before purchasing.")
@@ -30,7 +30,7 @@ def require_configuration(*, live=False):
     from app.services.ai.managed_spend import qualified_model
     from app.services.ai.ai_usage_policy import AIUsageError
     try:
-        qualified_model("gpt-4o-mini", 6000)
+        qualified_model(settings.managed_ai_model, 6000)
     except AIUsageError:
         raise HTTPException(503, "The default Managed model requires a qualified spend profile.") from None
     return config

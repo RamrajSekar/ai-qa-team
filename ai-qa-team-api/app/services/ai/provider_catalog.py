@@ -1,6 +1,9 @@
+from app.config import settings
+
+
 PROVIDER_CATALOG = {
     "managed": {"label": "Managed", "modes": ["MANAGED"], "fields": [
-        {"name": "model", "label": "Model", "secret": False, "required": True},
+        {"name": "model", "label": "Model", "secret": False, "required": False},
     ], "capabilities": ["structured_output"]},
     "openai": {"label": "OpenAI", "modes": ["BYOK"], "fields": [
         {"name": "model", "label": "Model", "secret": False, "required": True},
@@ -24,4 +27,6 @@ PROVIDER_CATALOG = {
 
 
 def public_provider_catalog() -> list[dict]:
-    return [{"provider_id": key, **value} for key, value in PROVIDER_CATALOG.items()]
+    return [dict(provider_id=key, **value, **(
+        {"default_model": settings.managed_ai_model} if key == "managed" else {}
+    )) for key, value in PROVIDER_CATALOG.items()]

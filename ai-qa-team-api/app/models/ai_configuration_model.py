@@ -21,10 +21,11 @@ class AIConfigurationInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_provider_fields(self):
+        self.model = (self.model or "").strip() or None
         if contains_secret_field(self.configuration): raise ValueError("Secrets must be submitted through api_key")
         if self.provider_id == "managed" and self.mode != "MANAGED": raise ValueError("Managed provider requires MANAGED mode")
         if self.provider_id != "managed" and self.mode != "BYOK": raise ValueError("BYOK provider requires BYOK mode")
-        if self.provider_id in ("managed", "openai", "gemini", "anthropic") and not self.model: raise ValueError("Model is required")
+        if self.provider_id in ("openai", "gemini", "anthropic") and not self.model: raise ValueError("Model is required")
         if self.provider_id == "azure_openai":
             missing = [key for key in ("endpoint", "deployment", "api_version") if not self.configuration.get(key)]
             if missing: raise ValueError(f"Missing Azure configuration: {', '.join(missing)}")
@@ -39,6 +40,7 @@ class AIConfigurationResponse(BaseModel):
     provider_id: str
     mode: str
     model: str | None = None
+    uses_platform_model: bool | None = None
     configuration: dict[str, Any] = Field(default_factory=dict)
     status: str
     credential_configured: bool

@@ -13,7 +13,7 @@ export default function AIConfigurationManager({ projectId, onBusyChange }: { pr
   const [providers, setProviders] = useState<ProviderDefinition[]>([]);
   const [active, setActive] = useState<AIConfiguration | null>(null);
   const [providerId, setProviderId] = useState<ProviderId>("managed");
-  const [values, setValues] = useState<Record<string, string>>({ model: "gpt-4o-mini" });
+  const [values, setValues] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -28,7 +28,11 @@ export default function AIConfigurationManager({ projectId, onBusyChange }: { pr
     setProviders(catalog.data);
     if (configuration.ok && configuration.data) {
       const item = configuration.data as AIConfiguration; setActive(item); setProviderId(item.provider_id);
-      setValues({ model: item.model || "", ...item.configuration });
+      setValues({ ...item.configuration, model: item.uses_platform_model ? "" : item.model || "" });
+    } else {
+      setActive(null);
+      setProviderId("managed");
+      setValues({});
     }
     setLoaded(true);
   }, [projectId]);
@@ -49,7 +53,7 @@ export default function AIConfigurationManager({ projectId, onBusyChange }: { pr
   function payload() {
     const configuration: Record<string, string> = {};
     for (const field of provider?.fields || []) if (!field.secret && field.name !== "model") configuration[field.name] = values[field.name] || "";
-    return { provider_id: providerId, mode: providerId === "managed" ? "MANAGED" : "BYOK", model: values.model || null,
+    return { provider_id: providerId, mode: providerId === "managed" ? "MANAGED" : "BYOK", model: values.model?.trim() || null,
       configuration, ...(providerId !== "managed" && values.api_key ? { api_key: values.api_key } : {}) };
   }
 
@@ -93,15 +97,15 @@ export default function AIConfigurationManager({ projectId, onBusyChange }: { pr
 
   async function remove() {
     setBusy(true); const response = await apiFetch(`/projects/${projectId}/ai/configuration`, { method: "DELETE" });
-    if (response.ok) { setActive(null); setProviderId("managed"); setValues({ model: "gpt-4o-mini" }); setMessage("AI configuration removed."); }
+    if (response.ok) { setActive(null); setProviderId("managed"); setValues({}); setMessage("AI configuration removed."); }
     else setMessage(detail(response.data, "Unable to remove the configuration.")); setBusy(false);
   }
 
   return <section className="ai-config-card">
     <div className="ai-config-summary"><span><BrainCircuit size={21} /></span><div><strong>{!loaded ? (message ? "AI settings unavailable" : "Loading AI settings…") : active ? providers.find((item) => item.provider_id === active.provider_id)?.label || active.provider_id : "Managed (default)"}</strong><p>{!loaded ? "Wait for saved settings before changing providers." : active ? `${active.status} · ${active.model || active.configuration.deployment || "Configured"}` : "Managed is the default for projects without a saved provider. No customer key is required."}</p></div>{active?.credential_configured && <span className="workspace-badge"><KeyRound size={13} /> Configured{active.credential_suffix ? ` ····${active.credential_suffix}` : ""}</span>}</div>
     {!canManage ? <p className="workspace-description">A Project Admin manages AI provider settings.</p> : <div className="ai-config-form">
-      <label>Provider<select aria-label="Provider" disabled={busy || !loaded} value={providerId} onChange={(event) => { setProviderId(event.target.value as ProviderId); setValues(event.target.value === "managed" || event.target.value === "openai" ? { model: "gpt-4o-mini" } : event.target.value === "azure_openai" ? { api_version: "2024-10-21" } : { model: "" }); setMessage(null); }}>{providers.map((item) => <option value={item.provider_id} key={item.provider_id}>{item.provider_id === "managed" ? "Managed" : `BYOK · ${item.label}`}</option>)}</select></label>
-      <div className="ai-config-fields">{provider?.fields.map((field) => field.name === "model" ? <ModelPicker key={providerId} providerId={providerId} value={values.model || ""} onChange={model => setValues(current => ({ ...current, model }))} /> : <label key={field.name}>{field.label}<input type={field.secret ? "password" : "text"} autoComplete={field.secret ? "new-password" : "off"} value={values[field.name] || ""} placeholder={field.secret && active?.credential_configured ? "Enter a new key to replace" : ""} onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))} /></label>)}</div>
+      <label>Provider<select aria-label="Provider" disabled={busy || !loaded} value={providerId} onChange={(event) => { setProviderId(event.target.value as ProviderId); setValues(event.target.value === "openai" ? { model: "gpt-4o-mini" } : event.target.value === "azure_openai" ? { api_version: "2024-10-21" } : {}); setMessage(null); }}>{providers.map((item) => <option value={item.provider_id} key={item.provider_id}>{item.provider_id === "managed" ? "Managed" : `BYOK · ${item.label}`}</option>)}</select></label>
+      <div className="ai-config-fields">{provider?.fields.map((field) => field.name === "model" ? <ModelPicker key={providerId} providerId={providerId} defaultModel={provider.default_model} value={values.model || ""} onChange={model => setValues(current => ({ ...current, model }))} /> : <label key={field.name}>{field.label}<input type={field.secret ? "password" : "text"} autoComplete={field.secret ? "new-password" : "off"} value={values[field.name] || ""} placeholder={field.secret && active?.credential_configured ? "Enter a new key to replace" : ""} onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))} /></label>)}</div>
       {provider?.fields.some(field => field.name === "model") && <p className="ai-config-note">Test Connection checks access. Model support varies.</p>}
       <p className="ai-config-note">{providerId === "managed"
         ? "Managed uses the platform’s OpenAI credentials configured on the backend. A platform administrator manages this key."
