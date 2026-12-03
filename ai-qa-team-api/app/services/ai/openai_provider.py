@@ -6,7 +6,10 @@ from app.services.ai.provider_errors import normalize_provider_error
 
 def completion_parameters(model: str, temperature: float, max_tokens: int | None) -> dict:
     if model == "gpt-6-luna":
-        return {"reasoning_effort": "none", **({"max_completion_tokens": max_tokens} if max_tokens is not None else {})}
+        parameters: dict[str, str | int] = {"service_tier": "default", "reasoning_effort": "none"}
+        if max_tokens is not None:
+            parameters["max_completion_tokens"] = max_tokens
+        return parameters
     return {"temperature": temperature, **({"max_tokens": max_tokens} if max_tokens else {})}
 
 

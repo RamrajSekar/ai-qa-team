@@ -147,12 +147,14 @@ class AIConfigurationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["model"], "gpt-6-luna")
         self.assertEqual(call["max_completion_tokens"], 2)
         self.assertEqual(call["reasoning_effort"], "none")
+        self.assertEqual(call["service_tier"], "default")
         self.assertNotIn("max_tokens", call)
         self.assertNotIn("temperature", call)
 
         await provider.generate(LLMRequest(prompt="Example", max_tokens=40, response_schema={"type": "object"}))
         call = provider.client.chat.completions.create.call_args.kwargs
         self.assertEqual(call["max_completion_tokens"], 40)
+        self.assertEqual(call["service_tier"], "default")
         self.assertEqual(call["response_format"]["type"], "json_schema")
         self.assertNotIn("max_tokens", call)
 
