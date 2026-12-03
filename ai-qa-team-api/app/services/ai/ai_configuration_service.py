@@ -6,12 +6,17 @@ from app.config import settings
 from app.db.connection import db
 from app.models.ai_configuration_model import AIConfigurationInput
 from app.services.ai.base_provider import LLMProviderError
+from app.services.ai.llm_gateway import LLMGateway, ResolvedLLMContext, managed_project_model
 from app.services.ai.provider_registry import provider_registry
 from app.services.secrets.encrypted_mongo import EncryptedMongoSecretStore, SecretStoreConfigurationError
 
 
 def safe_configuration(document: dict) -> dict:
-    return {key: value for key, value in document.items() if key not in {"_id", "credential_ref"}}
+    response = {key: value for key, value in document.items() if key not in {"_id", "credential_ref", "managed_model_explicit"}}
+    if document["mode"] == "MANAGED":
+        override = managed_project_model(document)
+        response.update(model=override or settings.managed_ai_model, uses_platform_model=not override)
+    return response
 
 
 async def get_configuration(project_id: str) -> dict | None:
@@ -37,11 +42,13 @@ async def validate_configuration(project_id: str, payload: AIConfigurationInput,
     if existing is None:
         existing = await db["ai_configurations"].find_one({"project_id": project_id})
     secret = await _resolve_secret(project_id, payload, existing)
-    provider = provider_registry.resolve(_provider_id(payload), secret, payload.model, payload.configuration)
+    model = payload.model
+    if payload.mode == "MANAGED":
+        model = model or settings.managed_ai_model
+    provider = provider_registry.resolve(_provider_id(payload), secret, model, payload.configuration)
     if payload.mode == "MANAGED":
         from app.services.ai.managed_spend import guard_active
         if await guard_active(db):
-            from app.services.ai.llm_gateway import LLMGateway, ResolvedLLMContext
             from app.services.ai.ai_usage_service import AIUsageService
             from app.services.ai.ai_usage_policy import AIOperation
             from app.services.ai.base_provider import LLMRequest
@@ -50,12 +57,12 @@ async def validate_configuration(project_id: str, payload: AIConfigurationInput,
                 raise HTTPException(403, "An authorized account member is required to test Managed AI.")
             class ValidationGateway(LLMGateway):
                 async def resolve(self, project, request):
-                    return ResolvedLLMContext("MANAGED", "openai", payload.model or provider.default_model, provider)
+                    return ResolvedLLMContext("MANAGED", "openai", model, provider)
             await AIUsageService(database=db, gateway=ValidationGateway()).execute(AIOperation.CONFIGURATION_VALIDATION,
                 project_id, user, LLMRequest(prompt="Reply OK", max_tokens=2))
             return
     try:
-        await provider.validate_connection(payload.model)
+        await provider.validate_connection(model)
     except LLMProviderError as exc:
         if payload.mode == "MANAGED" and exc.code == "AUTHENTICATION_ERROR":
             raise LLMProviderError(
@@ -85,6 +92,7 @@ async def activate_configuration(project_id: str, payload: AIConfigurationInput,
         document = {
             "project_id": project_id, "provider_id": payload.provider_id, "mode": payload.mode,
             "model": payload.model, "configuration": payload.configuration, "credential_ref": new_ref,
+            "managed_model_explicit": payload.mode == "MANAGED" and payload.model is not None,
             "credential_configured": bool(new_ref), "credential_suffix": payload.api_key[-4:] if payload.api_key else (existing or {}).get("credential_suffix"),
             "status": "ACTIVE", "validated_at": now, "updated_by": actor, "updated_at": now,
             "created_by": (existing or {}).get("created_by", actor), "created_at": (existing or {}).get("created_at", now),

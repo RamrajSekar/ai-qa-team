@@ -4,6 +4,12 @@ from app.services.ai.base_provider import BaseAIProvider, LLMRequest, LLMRespons
 from app.services.ai.provider_errors import normalize_provider_error
 
 
+def completion_parameters(model: str, temperature: float, max_tokens: int | None) -> dict:
+    if model == "gpt-6-luna":
+        return {"reasoning_effort": "none", **({"max_completion_tokens": max_tokens} if max_tokens is not None else {})}
+    return {"temperature": temperature, **({"max_tokens": max_tokens} if max_tokens else {})}
+
+
 class OpenAIProvider(BaseAIProvider):
     provider_id = "openai"
 
@@ -22,8 +28,7 @@ class OpenAIProvider(BaseAIProvider):
             response = await client.chat.completions.create(
                 model=model,
                 messages=messages,
-                temperature=request.temperature,
-                **({"max_tokens": request.max_tokens} if request.max_tokens else {}),
+                **completion_parameters(model, request.temperature, request.max_tokens),
                 **({"response_format": {"type": "json_schema", "json_schema": {
                     "name": request.response_schema_name or "structured_response",
                     "strict": True, "schema": strict_json_schema(request.response_schema),
@@ -39,12 +44,12 @@ class OpenAIProvider(BaseAIProvider):
             raise normalize_provider_error(exc) from None
 
     async def validate_connection(self, model: str | None = None) -> None:
+        resolved_model = model or self.default_model
         try:
             await self.client.chat.completions.create(
-                model=model or self.default_model,
+                model=resolved_model,
                 messages=[{"role": "user", "content": "Reply OK"}],
-                temperature=0,
-                max_tokens=2,
+                **completion_parameters(resolved_model, 0, 2),
             )
         except Exception as exc:
             raise normalize_provider_error(exc) from None

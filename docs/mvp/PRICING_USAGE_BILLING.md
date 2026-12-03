@@ -143,8 +143,11 @@ needed for hosted Checkout.
 | `BILLING__COMMERCIAL_TERMS_REVIEWED`, `BILLING__TAX_SETUP_VERIFIED`, `BILLING__SANDBOX_QUALIFIED`, `BILLING__LIVE_MODE_APPROVED` | All default false; explicit evidence-backed live gates |
 | `MANAGED_SPEND__CUTOVER_ID`, `MANAGED_SPEND__PRICING_REVISION`, `MANAGED_SPEND__RATES_VERIFIED` | Reviewed immutable admission policy identity/rate review |
 | `MANAGED_SPEND__MODELS` | JSON snapshot-model map with integer input/output micro-USD per million tokens |
+| `MANAGED_AI_MODEL` | API deployment default for Managed projects using **Platform default**. Defaults to `gpt-4o-mini`. Set `gpt-6-luna` and redeploy the API to change it. Explicit project choices keep their selected model. |
 | `MANAGED_SPEND__PER_REQUEST_MICRO_USD`, `MANAGED_SPEND__PLATFORM_MONTHLY_MICRO_USD` | Positive reviewed internal ceilings |
 | `MANAGED_SPEND__ACCOUNT_MONTHLY_MICRO_USD` | JSON per-plan internal ceiling map (Free/Team/Business required) |
+
+Managed connection tests and generation use the selected model for spend admission. GPT-6 Luna has a built-in [standard text pricing schedule](https://developers.openai.com/api/docs/models/gpt-6-luna). With a 6,000-token output cap, its full-window reservation is $0.2145. Review the request ceiling and available account and platform budget before selecting it. BYOK continues to use the project's provider credentials and request allowance.
 
 Webhook route: backend `POST /billing/webhooks/stripe`; configure a snapshot event
 destination at the pinned API version for invoice paid/payment failed, subscription

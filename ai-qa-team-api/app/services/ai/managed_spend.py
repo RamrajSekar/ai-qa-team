@@ -1,6 +1,6 @@
 """Conservative USD reservations, independent of customer request allowances.
 
-Only qualified pinned OpenAI text models are supported. Reserve the full published
+Only qualified OpenAI text models are supported. Reserve the full published
 context window plus bounded output; never estimate a dollar ceiling from characters.
 No automatic release of submitted/unknown work, and no provider call in a transaction.
 """
@@ -12,8 +12,20 @@ from app.config import settings
 from app.services.ai.ai_usage_policy import AIUsageError
 from app.services.resource_quota import ResourceQuota, fingerprint
 
-MODELS = {"gpt-4o-mini-2024-07-18": (128000, 16384)}
+MODELS = {
+    "gpt-4o-mini-2024-07-18": (128000, 16384),
+    "gpt-6-luna": (1050000, 128000),
+}
 ALIASES = {"gpt-4o-mini": "gpt-4o-mini-2024-07-18"}
+# Standard text rates. The full request uses the higher rates above 272K input tokens.
+# https://developers.openai.com/api/docs/models/gpt-6-luna
+LUNA_RATES = {
+    "input_micro_usd_per_million": 100000,
+    "output_micro_usd_per_million": 500000,
+    "long_input_threshold": 272000,
+    "long_input_micro_usd_per_million": 200000,
+    "long_output_micro_usd_per_million": 750000,
+}
 
 
 async def guard_active(database):
@@ -39,24 +51,33 @@ async def claim_call(database, context, request):
 
 
 def cost(input_tokens, output_tokens, rates):
-    return (input_tokens * rates["input_micro_usd_per_million"] + output_tokens * rates["output_micro_usd_per_million"] + 999999) // 1000000
+    threshold = rates.get("long_input_threshold")
+    prefix = "long_" if threshold is not None and input_tokens > threshold else ""
+    total = (input_tokens * rates[f"{prefix}input_micro_usd_per_million"]
+             + output_tokens * rates[f"{prefix}output_micro_usd_per_million"])
+    return (total + 999999) // 1000000
 
 
 def qualified_model(model, max_output_tokens):
     if not isinstance(max_output_tokens, int) or isinstance(max_output_tokens, bool) or max_output_tokens < 1:
         raise AIUsageError("MANAGED_OUTPUT_BOUND_REQUIRED", 422, "A positive AI output bound is required.")
     resolved = ALIASES.get(model, model)
+    if resolved not in MODELS:
+        raise AIUsageError("MANAGED_MODEL_UNSUPPORTED", 422, "This model is not qualified for Managed AI. Choose a qualified model or switch to BYOK.")
     config = settings.managed_spend
-    rates = config.models.get(resolved)
-    if (resolved not in MODELS or not rates or not config.pricing_revision or not config.rates_verified
+    configured_rates = config.models.get(resolved)
+    rates = LUNA_RATES.copy() if resolved == "gpt-6-luna" else (
+        configured_rates.model_dump() if configured_rates else None
+    )
+    if (not rates or not config.pricing_revision or not config.rates_verified
             or config.per_request_micro_usd <= 0 or config.platform_monthly_micro_usd <= 0):
         raise AIUsageError("MANAGED_SPEND_NOT_CONFIGURED", 503, "Managed AI cost controls require configuration.")
     context, maximum_output = MODELS[resolved]
     output = min(max_output_tokens, maximum_output)
-    amount = cost(context, output, rates.model_dump())
+    amount = cost(context, output, rates)
     if amount > config.per_request_micro_usd:
         raise AIUsageError("MANAGED_REQUEST_BUDGET", 403, "This AI request exceeds the configured cost ceiling.")
-    return resolved, {"rates": rates.model_dump(), "input_bound": context, "output_bound": output,
+    return resolved, {"rates": rates, "input_bound": context, "output_bound": output,
         "reserved_micro_usd": amount, "pricing_revision": config.pricing_revision}
 
 
