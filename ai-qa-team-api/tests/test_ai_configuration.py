@@ -1,11 +1,14 @@
 import base64
+import json
 import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 from fastapi import HTTPException
+from openai import AsyncOpenAI
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 TEST_ENV = {"MONGO_URI": "mongodb://localhost:27017", "MONGO_DB": "ai_tests", "REDIS_HOST": "localhost", "REDIS_PORT": "6379",
@@ -138,26 +141,40 @@ class AIConfigurationTests(unittest.IsolatedAsyncioTestCase):
         await azure.validate_connection(); generated = await azure.generate(LLMRequest(prompt="hello"))
         self.assertEqual((generated.provider_id, generated.model), ("azure_openai", "deployment"))
 
-    async def test_openai_luna_uses_bounded_chat_completion_parameters(self):
+    async def test_openai_luna_uses_responses_with_bounded_output(self):
         provider = OpenAIProvider("sk-test", "gpt-6-luna")
-        response = Mock(choices=[Mock(message=Mock(content="ok"))], usage=None)
-        provider.client.chat.completions.create = AsyncMock(return_value=response)
-        await provider.validate_connection()
-        call = provider.client.chat.completions.create.call_args.kwargs
-        self.assertEqual(call["model"], "gpt-6-luna")
-        self.assertEqual(call["max_completion_tokens"], 2)
-        self.assertNotIn("reasoning_effort", call)
-        self.assertEqual(call["service_tier"], "default")
-        self.assertNotIn("max_tokens", call)
-        self.assertNotIn("temperature", call)
+        calls = []
 
-        await provider.generate(LLMRequest(prompt="Example", max_tokens=40, response_schema={"type": "object"}))
-        call = provider.client.chat.completions.create.call_args.kwargs
-        self.assertEqual(call["max_completion_tokens"], 40)
-        self.assertEqual(call["service_tier"], "default")
-        self.assertEqual(call["response_format"]["type"], "json_schema")
-        self.assertNotIn("reasoning_effort", call)
-        self.assertNotIn("max_tokens", call)
+        def respond(request):
+            self.assertEqual((request.method, request.url.path), ("POST", "/v1/responses"))
+            calls.append(json.loads(request.content))
+            return httpx.Response(200, json={
+                "model": "gpt-6-luna", "status": "completed",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "{}"}]}],
+                "usage": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+            })
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            provider.client = AsyncOpenAI(api_key="sk-test", http_client=client)
+            await provider.validate_connection()
+            result = await provider.generate(LLMRequest(prompt="Example", system_prompt="System", max_tokens=40,
+                response_schema={"type": "object"}, spend_reservation_id="reservation", max_retries=0))
+
+        self.assertEqual(calls[0], {"model": "gpt-6-luna", "input": "Reply OK", "instructions": None,
+            "reasoning": {"effort": "none"}, "service_tier": "default", "store": False, "max_output_tokens": 16})
+        self.assertEqual(calls[1]["max_output_tokens"], 40)
+        self.assertEqual(calls[1]["instructions"], "System")
+        self.assertEqual(calls[1]["text"]["format"]["type"], "json_schema")
+        self.assertTrue(calls[1]["text"]["format"]["strict"])
+        self.assertEqual((result.model, result.text, result.input_tokens, result.output_tokens), ("gpt-6-luna", "{}", 10, 2))
+
+    async def test_guarded_luna_validation_admits_responses_output_cap(self):
+        payload = AIConfigurationInput(provider_id="managed", mode="MANAGED", model="gpt-6-luna")
+        with patch("app.services.ai.managed_spend.guard_active", new=AsyncMock(return_value=True)), \
+                patch("app.services.ai.ai_usage_service.AIUsageService.execute", new_callable=AsyncMock) as execute:
+            await ai_configuration_service.validate_configuration("PRJ1", payload, actor={"email": "admin@example.com"})
+        request = execute.await_args.args[-1]
+        self.assertEqual((request.model, request.prompt, request.max_tokens), ("gpt-6-luna", "Reply OK", 16))
 
     def test_unqualified_managed_model_reports_an_unsupported_model(self):
         from app.services.ai.ai_usage_policy import AIUsageError
