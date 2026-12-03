@@ -146,7 +146,7 @@ class AIConfigurationTests(unittest.IsolatedAsyncioTestCase):
         call = provider.client.chat.completions.create.call_args.kwargs
         self.assertEqual(call["model"], "gpt-6-luna")
         self.assertEqual(call["max_completion_tokens"], 2)
-        self.assertEqual(call["reasoning_effort"], "none")
+        self.assertNotIn("reasoning_effort", call)
         self.assertEqual(call["service_tier"], "default")
         self.assertNotIn("max_tokens", call)
         self.assertNotIn("temperature", call)
@@ -156,6 +156,7 @@ class AIConfigurationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["max_completion_tokens"], 40)
         self.assertEqual(call["service_tier"], "default")
         self.assertEqual(call["response_format"]["type"], "json_schema")
+        self.assertNotIn("reasoning_effort", call)
         self.assertNotIn("max_tokens", call)
 
     def test_unqualified_managed_model_reports_an_unsupported_model(self):
