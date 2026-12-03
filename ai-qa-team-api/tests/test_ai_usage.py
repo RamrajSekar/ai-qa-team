@@ -169,7 +169,7 @@ class AIUsageTests(unittest.IsolatedAsyncioTestCase):
         error = LLMProviderError(
             "PROVIDER_REQUEST_INVALID", "safe", status_code=400,
             provider_error_type="invalid_request_error", provider_error_code="invalid_json_schema",
-            provider_error_param="response_format",
+            provider_error_param="response_format", provider_request_id="req_synthetic123",
         )
         request = LLMRequest(
             prompt="private bug text", system_prompt="private system prompt",
@@ -181,7 +181,8 @@ class AIUsageTests(unittest.IsolatedAsyncioTestCase):
         output = " ".join(captured.output)
         for expected in ("operation=BUG_INTERPRETER", "provider=openai", "model=gpt-test", "provider_status=400",
                          "error_code=PROVIDER_REQUEST_INVALID", "provider_error_code=invalid_json_schema",
-                         "provider_error_param=response_format", "structured_output=True", "schema_name=test_intent_v1", "usage_id=AIU-"):
+                         "provider_error_param=response_format", "provider_request_id=req_synthetic123",
+                         "structured_output=True", "schema_name=test_intent_v1", "usage_id=AIU-"):
             self.assertIn(expected, output)
         for secret in ("private bug text", "private system prompt", "secret-shaped-example", "api_key", "credential_ref"):
             self.assertNotIn(secret, output)

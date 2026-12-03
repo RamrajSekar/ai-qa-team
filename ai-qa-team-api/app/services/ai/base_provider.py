@@ -47,13 +47,14 @@ def normalized_token_usage(response: Any) -> tuple[int | None, int | None, int |
 class LLMProviderError(Exception):
     def __init__(self, code: str, message: str, *, status_code: int | None = None,
                  provider_error_type: str | None = None, provider_error_code: str | None = None,
-                 provider_error_param: str | None = None):
+                 provider_error_param: str | None = None, provider_request_id: str | None = None):
         super().__init__(message)
         self.code = code
         self.status_code = status_code
         self.provider_error_type = provider_error_type
         self.provider_error_code = provider_error_code
         self.provider_error_param = provider_error_param
+        self.provider_request_id = provider_request_id
 
 
 def strict_json_schema(schema: dict[str, Any]) -> dict[str, Any]:

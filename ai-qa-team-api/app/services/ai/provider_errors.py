@@ -1,3 +1,5 @@
+import re
+
 from app.services.ai.base_provider import LLMProviderError
 
 
@@ -9,6 +11,9 @@ def normalize_provider_error(exc: Exception) -> LLMProviderError:
     error_type = error.get("type") if isinstance(error, dict) else None
     error_code = error.get("code") if isinstance(error, dict) else None
     error_param = error.get("param") if isinstance(error, dict) else None
+    request_id = getattr(exc, "request_id", None)
+    if not isinstance(request_id, str) or not re.fullmatch(r"req_[a-zA-Z0-9]{1,128}", request_id):
+        request_id = None
     if status in (401, 403) or "authentication" in name or "permission" in name:
         code, message = "AUTHENTICATION_ERROR", "The provider credentials could not be authenticated."
     elif status == 429 or "ratelimit" in name:
@@ -28,4 +33,5 @@ def normalize_provider_error(exc: Exception) -> LLMProviderError:
         provider_error_type=str(error_type) if error_type is not None else None,
         provider_error_code=str(error_code) if error_code is not None else None,
         provider_error_param=str(error_param) if error_param is not None else None,
+        provider_request_id=request_id,
     )
