@@ -58,34 +58,37 @@ function CatalogHistory({ createdAt, createdBy, review, children }: {
   createdAt?: string; createdBy?: string; review?: { label: string; actor?: string | null };
   children?: React.ReactNode;
 }) {
-  return <dl className="space-y-1 text-xs">
-    <div><dt className="inline font-semibold">Created date</dt>{" "}
+  return <dl className="text-xs leading-tight">
+    <div><dt className="inline font-semibold">Created date:</dt>{" "}
       <dd className="inline"><HistoryDate value={createdAt} /></dd>
     </div>
-    <div><dt className="inline font-semibold">Created by</dt>{" "}
+    <div><dt className="inline font-semibold">Created by:</dt>{" "}
       <dd className="inline [overflow-wrap:anywhere]">{createdBy || "Not recorded"}</dd>
     </div>
-    {review && <div><dt className="inline font-semibold">{review.label}</dt>{" "}
+    {review && <div><dt className="inline font-semibold">{review.label}:</dt>{" "}
       <dd className="inline [overflow-wrap:anywhere]">{review.actor || "Not recorded"}</dd>
     </div>}
     {children}
   </dl>;
 }
 
-type LatestExecution = { verdict: string; recorded_at: string; execution_id?: string | null; executor_display_name?: string | null };
+type LatestExecution = { verdict: string; recorded_at: string; execution_id?: string | null };
 type ResultSummary = { design_status?: string | null; approved_version_id: string | null; approved_by_display_name?: string | null; manual: LatestExecution | null; automated: LatestExecution | null };
 
 function ExecutionHistory({ label, result, empty, executionLink, testcaseId }: {
   label: string; result?: LatestExecution | null; empty: string; executionLink?: string; testcaseId: string;
 }) {
-  return <div className="mt-2 border-t pt-1.5">
-    <dt className="font-semibold">{label}</dt>
-    <dd className="space-y-0.5">
+  return <div className="flex items-baseline gap-x-1 whitespace-nowrap">
+    <dt className="font-semibold">{label}:</dt>
+    <dd className="flex items-baseline gap-x-1">
       {result ? <>
-        <DesignBadge>{result.verdict.replaceAll("_", " ")}</DesignBadge>
-        <div>Recorded <HistoryDate value={result.recorded_at} includeTime /></div>
-        {result.executor_display_name && <div className="[overflow-wrap:anywhere]">Executed by {result.executor_display_name}</div>}
-        {executionLink && <Link className="design-result-link" aria-label={`Execution for ${testcaseId}`} href={executionLink}>Execution</Link>}
+        {executionLink && <>
+          <Link className="design-source-link" aria-label={`Execution for ${testcaseId}`} href={executionLink}>View</Link>
+          <span aria-hidden="true">·</span>
+        </>}
+        <span>{designStatusLabel(result.verdict)}</span>
+        <span aria-hidden="true">·</span>
+        <HistoryDate value={result.recorded_at} includeTime />
       </> : empty}
     </dd>
   </div>;
@@ -246,7 +249,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
               <CatalogHistory createdAt={testcase.created_at} createdBy={testcase.created_by}
                 review={testcase.status === "rejected" ? { label: "Rejected by", actor: testcase.rejected_by }
                   : testcase.approved_version_id || result?.approved_version_id ? { label: "Approved by", actor: result?.approved_by_display_name || testcase.approved_by_display_name } : undefined}>
-                {manualEnabled && <ExecutionHistory label="Latest manual execution" result={result?.manual}
+                {manualEnabled && <ExecutionHistory label="Latest Execution" result={result?.manual}
                   empty={summaries ? "Not run" : summaryError ? "Unavailable" : "Loading…"} testcaseId={testcase.testcase_id}
                   executionLink={manualExecutionId ? `${projectPath}/test-execution?execution=${encodeURIComponent(manualExecutionId)}` : undefined} />}
                 {automationEnabled && <ExecutionHistory label="Latest automated execution" result={result?.automated}

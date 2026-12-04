@@ -63,10 +63,10 @@ test('scenario review separates approval and coverage with page-local filters',a
  assert.deepEqual(await page.getByRole('columnheader').allTextContents(),['Scenario','Source','Status','History','Actions']);
  const history=row.getByRole('cell').nth(3);
  assert.equal(await history.locator('time').getAttribute('datetime'),'2026-11-11T12:00:00.000Z');
- assert.match(await history.innerText(),/Created by fixture@example.test/);
- assert.match(await history.innerText(),/Approved by reviewer@example.test/);
+ assert.match(await history.innerText(),/Created by: fixture@example.test/);
+ assert.match(await history.innerText(),/Approved by: reviewer@example.test/);
  await page.getByText('second@example.test',{exact:true}).waitFor();
- await page.getByText('Rejected by',{exact:true}).waitFor();
+ await page.getByText('Rejected by:',{exact:true}).waitFor();
  assert.equal(await page.getByText('Provisional · story-only',{exact:true}).count(),0);
  await row.getByRole('button',{name:'Review scenario',exact:true}).click();
  await page.getByText('Requirements used',{exact:true}).click();
