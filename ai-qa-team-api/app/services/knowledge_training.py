@@ -1,11 +1,12 @@
 """Resumable review coordination. Never approves knowledge or automatically retries AI."""
 import asyncio
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from app.models.product_knowledge import KnowledgeDraft, KnowledgeSourceInput
+from app.services.business_flows import FLOW_PREFIX, flow_claim_id, flow_from_source, flows_conflict, sourced_flows
 from app.services.product_knowledge import ProductKnowledge
 from app.services.approved_visual_run import digest
 from app.utils.feature_flags import require_features
@@ -82,6 +83,8 @@ class KnowledgeTraining:
 
     async def start(self, project, actor, payload):
         require_features("product_knowledge")
+        if payload.business_flow is not None:
+            return await self.start_business_flow(project, actor, payload.business_flow, payload.request_id)
         if payload.source_id:
             await self.knowledge.record("product_knowledge_sources", project, payload.source_id)
             previous_review = await self.rows.find_one({"project_id": project, "source_id": payload.source_id})
@@ -90,7 +93,7 @@ class KnowledgeTraining:
         identity = payload.source_id or payload.request_id
         key = self.key(project, identity)
         existing = await self.rows.find_one({"_id": key, "project_id": project})
-        fingerprint = digest(payload.model_dump(exclude={"request_id"}))
+        fingerprint = digest(payload.model_dump(exclude={"request_id", "business_flow"}))
         if existing:
             if existing["input_digest"] != fingerprint:
                 raise HTTPException(409, "This training request already has different inputs.")
@@ -102,6 +105,8 @@ class KnowledgeTraining:
             if not claim:
                 raise HTTPException(409, "Choose a rule from current approved knowledge.")
             if payload.mode == "correction":
+                if claim["claim_id"].startswith(FLOW_PREFIX):
+                    raise HTTPException(409, "Open the approved business flow in Teach to submit a correction.")
                 proposals = [{"claim": claim, "decision": "pending"}]
             else:
                 removals = [payload.claim_id]
@@ -129,6 +134,64 @@ class KnowledgeTraining:
             if not existing or existing["input_digest"] != fingerprint:
                 raise HTTPException(409, "This training request already exists. Refresh status.") from None
             return await self.get(project, identity)
+        return self.public(row)
+
+    async def start_business_flow(self, project, actor, flow, request_id):
+        base = await self.knowledge.active(project)
+        active = await sourced_flows(self.knowledge, project, base)
+        identity = flow_claim_id(flow)
+        similar = [other for key, other in active.items() if key != identity and other.scope() == flow.scope()]
+        for other in [*similar, *([active[identity]] if identity in active else [])]:
+            if other.behavior() == flow.behavior():
+                raise HTTPException(409, f"This business flow is already approved as {other.title}. Reuse it from Approved knowledge.")
+        previous = active.get(identity)
+        base_id = base["version_id"] if base else None
+        fingerprint = digest([identity if previous else None, base_id, flow.scope(), flow.behavior()])
+        review_id = uuid5(NAMESPACE_URL, f"flow-review:{project}:{fingerprint}").hex
+        key = self.key(project, review_id)
+        existing = await self.rows.find_one({"_id": key, "project_id": project})
+        if existing and existing["state"] != "rejected":
+            return await self.get(project, review_id)
+        if existing:
+            review_id = request_id
+            key = self.key(project, review_id)
+            restarted = await self.rows.find_one({"_id": key, "project_id": project})
+            if restarted:
+                if restarted["input_digest"] != fingerprint:
+                    raise HTTPException(409, "This training request already has different inputs.")
+                return await self.get(project, review_id)
+        source_id = uuid5(NAMESPACE_URL, f"flow-source:{project}:{review_id}").hex
+        source = {**KnowledgeSourceInput(title=flow.title, kind="document", text=flow.evidence()).model_dump(),
+                  "_id": source_id, "source_id": source_id, "project_id": project, "created_by": actor, "created_at": now(),
+                  "origin": {"kind": "business_flow", "business_flow": flow.model_dump()}}
+        try:
+            await self.db["product_knowledge_sources"].insert_one(source)
+        except DuplicateKeyError:
+            source = await self.knowledge.record("product_knowledge_sources", project, source_id)
+            stored = flow_from_source(source)
+            if (not stored or stored.scope() != flow.scope() or stored.behavior() != flow.behavior()
+                    or (previous and flow_claim_id(stored) != identity)):
+                raise HTTPException(409, "This business flow request already has different inputs.") from None
+            identity = flow_claim_id(stored)
+        claim = {"claim_id": identity, "category": "workflow", "epistemic_status": "expected",
+                 "statement": source["text"], "source_id": source_id, "segment_index": None, "quote": source["text"]}
+        row = {"_id": key, "project_id": project, "review_id": review_id, "title": source["title"],
+               "mode": "correction" if previous else "training", "input_digest": fingerprint,
+               "source_input": None, "source_origin": {"kind": "business_flow"}, "source_id": source_id,
+               "business_flow_review": {"previous": previous.evidence() if previous else None,
+                                        "similar": [{"title": other.title, "evidence": other.evidence(),
+                                                     "conflict": flows_conflict(other, flow)} for other in similar]},
+               "base_version_id": base_id, "state": "reviewing", "extraction_state": "completed",
+               "attempt": 0, "revision": 0, "proposals": [{"claim": claim, "decision": "pending"}],
+               "clarification_questions": [], "clarification_answers": {}, "removed_claim_ids": [],
+               "draft_version_id": uuid4().hex, "created_by": actor, "created_at": now(), "updated_at": now()}
+        try:
+            await self.rows.insert_one(row)
+        except DuplicateKeyError:
+            existing = await self.row(project, review_id)
+            if existing["input_digest"] != fingerprint:
+                raise HTTPException(409, "This business flow request already has different inputs.") from None
+            return await self.get(project, review_id)
         return self.public(row)
 
     async def extract(self, project, user, identity, payload):
@@ -210,6 +273,8 @@ class KnowledgeTraining:
         base = current["version_id"] if current else None
         if base == row["base_version_id"]:
             return await self.get(project, identity)
+        if row.get("business_flow_review"):
+            raise HTTPException(409, "Submit the flow again in Teach to check for duplicates and conflicts against current knowledge.")
         targets = row["removed_claim_ids"] or ([item["claim"]["claim_id"] for item in row["proposals"]] if row["mode"] == "correction" else [])
         if set(targets) - {claim["claim_id"] for claim in (current or {}).get("claims", [])}:
             raise HTTPException(409, "The targeted rule was removed. Inspect current knowledge before proposing another correction.")
@@ -277,6 +342,8 @@ class KnowledgeTraining:
             raise HTTPException(409, "Answer the proposal clarification before confirming this change.")
         if not any(item["decision"] == "confirmed" for item in row["proposals"]) and not row["removed_claim_ids"]:
             raise HTTPException(409, "No accepted knowledge change to save. Rejected proposals leave approved knowledge untouched.")
+        if any(item["conflict"] for item in (row.get("business_flow_review") or {}).get("similar", [])):
+            raise HTTPException(409, "This flow conflicts with an approved flow. Reject it or submit a correction using the approved flow’s title, role, and conditions.")
         if row.get("source_origin",{}).get("approved_story_copy"):
             from app.services.story_knowledge_proposals import StoryKnowledgeProposals
             await StoryKnowledgeProposals(self.db).ensure_fresh(project,row["source_origin"])

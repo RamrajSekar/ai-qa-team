@@ -45,6 +45,13 @@ export interface CatalogCase {
   knowledge_version_id?: string;
   acceptance_criteria_refs?: string[];
   rule_references?: string[];
+  business_flow_check?: {
+    status: "checked" | "needs_review" | "not_checked";
+    title?: string | null;
+    role?: string | null;
+    conditions?: string | null;
+    issues: { message: string; test_step?: number | null; flow_step?: number | null }[];
+  } | null;
   steps: { description?: string; action: string; expected?: string | null }[];
 }
 

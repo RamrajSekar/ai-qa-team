@@ -1,4 +1,5 @@
 import { apiFetch } from "@/utils/api";
+import type { BusinessFlowDraft } from "./BusinessFlowFields";
 
 export async function knowledgeRequest<T>(path: string, body?: unknown): Promise<T> {
   const response = await apiFetch(path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
@@ -16,7 +17,7 @@ export interface Claim {
 }
 export interface Source {
   details_loaded?: boolean;
-  origin?: {kind:string;story_id?:string;story_digest?:string;upload_id?:string;page_number?:number;block_number?:number;timestamp_seconds?:number};
+  origin?: {kind:string;story_id?:string;story_digest?:string;upload_id?:string;page_number?:number;block_number?:number;timestamp_seconds?:number;business_flow?:BusinessFlowDraft & {title:string}};
   source_id: string; title: string; kind: "document" | "recording_transcript"; text: string;
   segments: { start_seconds: number; end_seconds: number; text: string }[];
 }
@@ -40,4 +41,5 @@ export interface TrainingSession {
   removal_impact?: Record<string, {id:string;title:string}[]>;
   clarification_questions: string[]; clarification_answers: Record<string,string>; removed_claim_ids: string[];
   saved_version?: KnowledgeVersion;
+  business_flow_review?: { previous: string | null; similar: { title: string; evidence: string; conflict: boolean }[] };
 }

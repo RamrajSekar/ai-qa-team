@@ -1,7 +1,7 @@
 "use client";
 
 import ComplexitySelect, { type GenerationComplexity } from "../projects/ComplexitySelect";
-import { X } from "lucide-react";
+import { LoaderCircle, X } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import type { Scenario } from "@/types/scenario";
@@ -18,13 +18,15 @@ interface Props {
 export default function ScenarioViewer({ open, scenario, onClose, onApproved }: Props) {
   const { enabled } = useFeatures();
   const [complexity, setComplexity] = useState<GenerationComplexity>("basic");
-  const [busy, setBusy] = useState(false);
+  const [request, setRequest] = useState<"POST" | "PUT" | null>(null);
+  const busy = request !== null;
+  const generating = request === "POST";
   const [error, setError] = useState("");
   const [generatedIds, setGeneratedIds] = useState<string[]>([]);
   if (!open || !scenario) return null;
 
   async function perform(path: string, method: "POST" | "PUT", onSuccess: (data: unknown) => void) {
-    setBusy(true);
+    setRequest(method);
     setError("");
     try {
       const response = await apiFetch(path, { method });
@@ -35,7 +37,7 @@ export default function ScenarioViewer({ open, scenario, onClose, onApproved }: 
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not complete the request.");
     } finally {
-      setBusy(false);
+      setRequest(null);
     }
   }
 
@@ -120,11 +122,12 @@ export default function ScenarioViewer({ open, scenario, onClose, onApproved }: 
             onClick={() => void perform(`/scenarios/${scenarioId}/approve`, "PUT", data => onApproved(data as Scenario))}>
             Approve scenario
           </button>}
-          {canGenerate && <button type="button" className="workspace-button workspace-primary" disabled={busy || generatedIds.length > 0}
+          {canGenerate && <button type="button" className="workspace-button workspace-primary" aria-busy={generating} disabled={busy || generatedIds.length > 0}
             onClick={() => void perform(`/testcases/generate?scenario_id=${scenarioId}&project_id=${projectId}&count=1&complexity=${complexity}&request_id=${crypto.randomUUID().replaceAll("-", "")}`, "POST", data => {
               if (!Array.isArray(data) || !data.length) throw new Error("No test cases were returned.");
               setGeneratedIds(data.map(item => item.testcase_id));
-            })}>Generate test case</button>}
+            })}>{generating && <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />}
+              {generating ? "Generating test case…" : "Generate test case"}</button>}
           <button
             onClick={onClose}
             className="px-4 py-2 border rounded hover:bg-gray-100"

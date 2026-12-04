@@ -6,7 +6,7 @@ const {mkdirSync}=require('node:fs');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3123';let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});
 after(async()=>browser?.close());
-async function fixture(t,{execution=false,manual=false,fullCatalog=false}={}){
+async function fixture(t,{execution=false,manual=false,fullCatalog=false,flowCheck=false}={}){
  const context=await browser.newContext();t.after(()=>context.close());
  await context.addCookies([{name:'access_token',value:'synthetic-only',url:base}]);
  const story={id:'ST1',story_id:'ST1',project_id:'P1',title:'Save an order',acceptance_criteria:'Order saved appears',created_at:'2026-11-12'};
@@ -17,11 +17,12 @@ async function fixture(t,{execution=false,manual=false,fullCatalog=false}={}){
  scenarios[0].created_at='2026-11-11T12:00:00Z';scenarios[0].approved_by='reviewer@example.test';
  scenarios[1].status='rejected';scenarios[1].rejected_by='second@example.test';
  const calls=[];let historyFails=false;
+ if(flowCheck)cases[0].business_flow_check={status:'needs_review',title:'Save an order',role:'Clerk',conditions:'Order is editable',issues:[{test_step:1,flow_step:2,message:'Compare with the approved expected result.'}]};
  await context.route('http://feature-api.test/**',async route=>{
   const request=route.request(),url=new URL(request.url());calls.push({path:url.pathname,method:request.method()});
   const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,PATCH,DELETE,OPTIONS'};
   if(request.method()==='OPTIONS')return route.fulfill({status:204,headers});let json=[];
-  if(url.pathname==='/features')json={manual_test_results:manual,automation_execution_ui:true,story_management:true,scenario_generation:true,test_generation:true,test_execution_ui:execution,approved_visual_run_admission:true};
+  if(url.pathname==='/features')json={manual_test_results:manual,automation_execution_ui:true,story_management:true,scenario_generation:true,test_generation:true,test_execution_ui:execution,approved_visual_run_admission:true,product_knowledge:flowCheck,story_analysis:flowCheck};
   if(url.pathname==='/auth/me')json={user:{email:'fixture@example.test',name:'Fixture',onboarding:{onboarding_status:'completed'},subscription:{usage:{},limits:{}}}};
   if(url.pathname==='/projects')json=[project];if(url.pathname==='/projects/P1')json=project;
   if(url.pathname==='/stories')json=[story,{...story,story_id:'ST2',title:'Cancel an order',acceptance_criteria:''}];
@@ -33,6 +34,7 @@ async function fixture(t,{execution=false,manual=false,fullCatalog=false}={}){
   if(url.pathname==='/scenarios/SC2'&&request.method()==='DELETE'){scenarios.splice(scenarios.findIndex(s=>s.scenario_id==='SC2'),1);json={deleted:true};}
   if(url.pathname==='/testcases/TC1'&&request.method()==='PATCH'){Object.assign(cases[0],request.postDataJSON());json=cases[0];}
   if(url.pathname==='/testcases/project-list'||url.pathname==='/testcases/testcases')json=cases;
+  if(url.pathname.includes('/test-design/cases/TC1'))json={approval_policy:{admin_only:false,can_approve:true},active_version_id:null,review_required:true,context_ready:true,current_context:null,approved_expected_rules:[],versions:[]};
   if(url.pathname==='/environments')json=[{env_id:'E1',project_id:'P1',name:'Synthetic environment',credentials:[]}];
   if(url.pathname==='/execute'){
    if(historyFails)return route.fulfill({status:503,headers,json:{detail:'Unavailable'}});
@@ -86,6 +88,39 @@ test('test cases retain expected results and hide execution entry when disabled'
  await page.getByText('QA Reviewer',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Review test case',exact:true}).click();await page.getByText('Expected result — Order saved',{exact:true}).waitFor();assert.equal(await page.getByRole('link',{name:'Review execution setup'}).count(),0);await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
  const source=page.getByRole('link',{name:'SC1',exact:true});assert.ok((await source.getAttribute('href')).endsWith('/scenarios?review=SC1'));assert.equal(await source.textContent(),'SC1');await page.getByRole('button',{name:'Add or generate test case'}).click();await page.getByLabel('Approved source scenario').selectOption('SC1');assert.equal(await page.getByRole('option',{name:/SC2/}).count(),0);await capture(page,'testcases');await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await capture(page,'testcases-mobile');
+});
+test('test case review shows generated flow differences with both step numbers',async t=>{
+ const{page}=await fixture(t,{flowCheck:true});
+ await page.goto(base+'/projects/P1/testcases');
+ await page.getByRole('button',{name:'Review test case',exact:true}).click();
+ await page.getByText('Review & approve test case',{exact:true}).click();
+ const report=page.getByRole('region',{name:'Business flow check'});
+ await report.getByText('Save an order · Clerk · Order is editable',{exact:true}).waitFor();
+ await report.getByText('Test step 1 · Flow step 2 — Compare with the approved expected result.',{exact:true}).waitFor();
+});
+for(const scenario of [true,false])test(`${scenario?'scenario':'test case'} generation shows a spinner and disables duplicate submission while pending`,async t=>{
+ const {page}=await fixture(t);
+ let release;
+ const pending=new Promise(resolve=>{release=resolve;});
+ t.after(release);
+ const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'POST,OPTIONS'};
+ await page.context().route(url=>url.pathname===(scenario?'/scenarios/generate-from-story':'/testcases/generate'),async route=>{
+  if(route.request().method()==='OPTIONS')return route.fulfill({headers,status:204});
+  await pending;
+  return route.fulfill({headers,json:scenario?{scenarios:[{scenario_id:'SC3'}],summary:{message:'Scenario ready.'}}:[{testcase_id:'TC2'}]});
+ });
+ await page.goto(base+'/projects/P1/'+(scenario?'scenarios':'testcases'));
+ await page.getByRole('button',{name:scenario?'Add or generate scenario':'Add or generate test case',exact:true}).click();
+ await page.getByLabel(scenario?'Source story':'Approved source scenario',{exact:true}).selectOption(scenario?'ST1':'SC1');
+ const generate=page.getByRole('button',{name:scenario?'Generate scenarios with AI':'Generate test case',exact:true});
+ await generate.click();
+ const busy=page.getByRole('button',{name:scenario?'Generating scenarios…':'Generating test cases…',exact:true});
+ await busy.waitFor();
+ assert.equal(await busy.isDisabled(),true);
+ assert.equal(await busy.getAttribute('aria-busy'),'true');
+ assert.equal(await busy.locator('svg').count(),1);
+ release();
+ await generate.waitFor();
 });
 test('history filters project records, retries read failures and never submits execution',async t=>{
  const{page,calls,setHistoryFails}=await fixture(t);await page.goto(base+'/projects/P1/execution-history');try { await page.getByRole('cell',{name:'EX1',exact:true}).waitFor(); } catch(error) { t.diagnostic(await page.locator('body').innerText()); throw error; }assert.equal(await page.getByRole('cell',{name:'EX2',exact:true}).count(),0);

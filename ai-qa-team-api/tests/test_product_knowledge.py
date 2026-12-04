@@ -242,6 +242,46 @@ class KnowledgeTests(unittest.IsolatedAsyncioTestCase):
         scenario["knowledge_version_id"] = "f" * 32
         with self.assertRaises(HTTPException): await KnowledgeTestDesign(self.db, self.usage).testcases("P1", self.user, scenario, 1)
 
+    async def test_test_case_flow_check_uses_pinned_source_and_reports_step_differences(self):
+        from app.models.business_flow import BusinessFlow
+        from app.models.product_knowledge import ReviewStoryAnalysis
+        from app.services.knowledge_training import KnowledgeTraining
+        from app.models.knowledge_training import TrainingReview, TrainingSave
+        self.db["knowledge_training_reviews"] = Collection()
+        training = KnowledgeTraining(self.db, self.service)
+        flow = BusinessFlow(title="Save a draft", role="Editor", conditions="Draft is editable",
+                            steps=[{"action":"Validate fields","expected":"Required fields accepted"},
+                                   {"action":"Click Save","expected":"Draft saved"}])
+        review = await training.start_business_flow("P1", "reviewer", flow, "e"*32)
+        reviewed = await training.review("P1", review["review_id"], TrainingReview(expected_revision=0,
+            proposals=[{**item, "decision":"confirmed"} for item in review["proposals"]]))
+        draft = await training.save("P1", "reviewer", review["review_id"], TrainingSave(expected_revision=reviewed["revision"]))
+        approved = await self.service.approve("P1", "reviewer", draft["saved_version"]["version_id"])
+        analysis = await self.analysis()
+        await self.service.review_analysis("P1", "reviewer", "ST1", analysis["analysis_id"], ReviewStoryAnalysis(resolutions=[]))
+        scenario = {"project_id":"P1","story_id":"ST1","scenario_id":"SC1","title":"Save a draft","role":"Editor",
+                    "knowledge_version_id":approved["version_id"],"story_analysis_id":analysis["analysis_id"]}
+        flow_id = approved["claims"][0]["claim_id"]
+        case = {"title":"Save a draft","purpose":"Verify save","role":"Editor","preconditions":[],"public_data":[],
+                "procedure":[{"instruction":"Click Save","expected":"Unexpected result"},
+                             {"instruction":"Validate fields","expected":"Required fields accepted"}],
+                "assertions":["Draft saved"],"cleanup":[],"acceptance_criteria_refs":["Show Draft saved."],"rule_references":[],
+                "business_flow_claim_id":flow_id,"business_flow_steps":[{"flow_step":2,"test_step":1},{"flow_step":1,"test_step":2}]}
+        self.usage.execute.return_value = SimpleNamespace(text=json.dumps({"testcases":[case]}))
+        design = KnowledgeTestDesign(self.db, self.usage)
+        plans, _ = await design.testcases("P1", self.user, scenario, 1)
+        report = plans[0]["business_flow_check"]
+        self.assertEqual(report["status"], "needs_review")
+        self.assertEqual(report["knowledge_version_id"], approved["version_id"])
+        self.assertTrue(any("out of the approved flow order" in issue["message"] for issue in report["issues"]))
+        self.assertTrue(any(issue.get("test_step") == 1 and "expected result" in issue["message"] for issue in report["issues"]))
+        case["procedure"] = [{"instruction":step.action,"expected":step.expected} for step in flow.steps]
+        case["business_flow_steps"] = [{"flow_step":i,"test_step":i} for i in (1,2)]
+        self.usage.execute.return_value.text = json.dumps({"testcases":[case]})
+        plans, _ = await design.testcases("P1", self.user, scenario, 1)
+        self.assertEqual(plans[0]["business_flow_check"]["status"], "checked")
+        self.assertEqual(plans[0]["rule_references"], [flow_id])
+
     async def test_specification_pins_knowledge_and_rule_change_requires_review(self):
         approved = await self.approved(); analysis = await self.analysis()
         from app.models.product_knowledge import ReviewStoryAnalysis

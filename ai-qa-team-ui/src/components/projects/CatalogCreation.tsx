@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { LoaderCircle } from "lucide-react";
 import { apiFetch } from "@/utils/api";
 import { useFeatures } from "@/components/providers/FeatureFlagsProvider";
 import ScenarioModal from "@/components/scenarios/ScenarioModal";
@@ -22,14 +23,16 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
   const [source, setSource] = useState("");
   const [sourcePage, setSourcePage] = useState(0);
   const [more, setMore] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<"sources" | "generation" | null>(null);
+  const busy = operation !== null;
+  const generating = operation === "generation";
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
   const loadSources=useCallback(async (page = 0, preferred="") => {
     setOpen(true);
-    setBusy(true);
+    setOperation("sources");
     setError("");
     setSources([]);
     setSource("");
@@ -50,7 +53,7 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
       setMore(kind === "testcases" && rows.length === 100);
       setSourcePage(page);
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not load source records."); }
-    finally { setBusy(false); }
+    finally { setOperation(null); }
   },[kind,projectId]);
   useEffect(() => {
     if (kind !== "scenarios") return;
@@ -61,7 +64,7 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
   }, [kind, loadSources]);
 
   async function generate() {
-    setBusy(true);
+    setOperation("generation");
     setError("");
     setMessage("");
     try {
@@ -75,7 +78,7 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
       setMessage(kind === "scenarios" ? response.data.summary?.message || `${response.data.scenarios.length} scenarios generated.` : `${Array.isArray(response.data) ? response.data.length : 0} detailed test cases generated. Review before approval.`);
       await onSaved();
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Generation could not be completed."); }
-    finally { setBusy(false); }
+    finally { setOperation(null); }
   }
 
   return <div className="design-create space-y-3">
@@ -96,8 +99,10 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
       <label className="block">Requested count <input aria-label={kind==="scenarios"?"Requested scenarios":"Requested count"} type="number" min={1} max={20} value={count} onChange={event => setCount(Math.max(1, Math.min(20, Number(event.target.value) || 1)))} /></label>
       <div className="catalog-actions">
         <button className="workspace-button" disabled={busy || !source} onClick={() => setEditing(true)}>Add manually</button>
-        <button className="workspace-button workspace-primary" disabled={busy || !source || (kind === "scenarios" && !enabled("story_management"))} onClick={() => void generate()}>
-          {busy ? "Working…" : kind === "scenarios" ? "Generate scenarios with AI" : "Generate test case"}
+        <button className="workspace-button workspace-primary" aria-busy={generating} disabled={busy || !source || (kind === "scenarios" && !enabled("story_management"))} onClick={() => void generate()}>
+          {generating && <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />}
+          {generating ? kind === "scenarios" ? "Generating scenarios…" : "Generating test cases…"
+            : kind === "scenarios" ? "Generate scenarios with AI" : "Generate test case"}
         </button>
         <button className="workspace-button" disabled={busy} onClick={() => setOpen(false)}>Close</button>
       </div>

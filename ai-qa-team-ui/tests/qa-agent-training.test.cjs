@@ -55,6 +55,26 @@ test('bulk reject permits discard without answering questions and removes pendin
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const {fixture,teach,confirmAll,saveApprove,base}=require('./qa-agent-fixture.cjs');let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL||'msedge'});});after(async()=>browser?.close());
+test('Teach keeps Transcript and submits ordered business flow steps directly for review',async t=>{
+ const {page,calls}=await fixture(browser,t);
+ await page.goto(base+'/projects/P1/knowledge');
+ const source=page.getByLabel('Training source',{exact:true});
+ await source.selectOption({label:'Transcript'});
+ await page.getByText('Start seconds',{exact:true}).waitFor();
+ await source.selectOption({label:'Business flow'});
+ await page.getByLabel('Training title').fill('Save a draft');
+ await page.getByLabel('Role',{exact:true}).fill('Editor');
+ await page.getByLabel('Conditions and prerequisites').fill('Draft is editable');
+ await page.getByLabel('Action for step 1').fill('Validate fields');
+ await page.getByLabel('Expected result for step 1').fill('Fields accepted');
+ await page.getByRole('button',{name:'Add step',exact:true}).click();
+ await page.getByLabel('Action for step 2').fill('Click Save');
+ await page.getByLabel('Expected result for step 2').fill('Draft saved');
+ await page.getByRole('button',{name:'Teach agent',exact:true}).click();
+ await page.getByRole('table',{name:'Knowledge review proposals'}).getByText('workflow',{exact:true}).waitFor();
+ assert.equal(calls.filter(call=>call.path.endsWith('/extract')).length,0);
+ assert.deepEqual(calls.find(call=>call.path.endsWith('/training')&&call.method==='POST').body.business_flow.steps.map(step=>step.action),['Validate fields','Click Save']);
+});
 test('proposal approval stays local to review and failed publication preserves the saved draft',async t=>{
  const {page,context,calls,versions}=await fixture(browser,t);
  await page.goto(base+'/projects/P1/knowledge');await teach(page,'One rule','Rule one.');

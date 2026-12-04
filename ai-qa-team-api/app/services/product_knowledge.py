@@ -11,6 +11,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.models.product_knowledge import KnowledgeClaim, KnowledgeExtraction, StoryAnalysisResult, KnowledgeSourceInput
+from app.services.business_flows import FLOW_PREFIX, flow_claim_id, flow_from_source, flows_conflict
 from app.services.ai.ai_usage_policy import AIOperation
 from app.services.ai.ai_usage_service import AIUsageService
 from app.services.ai.base_provider import LLMRequest
@@ -172,8 +173,23 @@ class ProductKnowledge:
     async def validate_claims(self, project, claims):
         if len({claim.claim_id for claim in claims}) != len(claims):
             raise HTTPException(422, "Knowledge claim IDs must be unique within a version.")
+        flow_behaviors = set()
+        flows = []
         for claim in claims:
             source = await self.record("product_knowledge_sources", project, claim.source_id)
+            flow = flow_from_source(source)
+            if flow or claim.claim_id.startswith(FLOW_PREFIX):
+                if (not flow or claim.claim_id != flow_claim_id(flow) or claim.category != "workflow"
+                        or claim.epistemic_status != "expected" or claim.segment_index is not None
+                        or claim.statement != flow.evidence() or claim.quote != claim.statement):
+                    raise HTTPException(422, "Submit changes to business flow steps in Teach.")
+                behavior = (flow.scope(), tuple(flow.behavior()))
+                if behavior in flow_behaviors:
+                    raise HTTPException(409, "Duplicate business flows cannot be approved for the same role and conditions.")
+                if any(flows_conflict(other, flow) for other in flows):
+                    raise HTTPException(409, "Resolve conflicting business flow expectations for the same role and conditions.")
+                flow_behaviors.add(behavior)
+                flows.append(flow)
             if source["kind"] == "document":
                 valid = claim.segment_index is None and claim.quote in source["text"]
             else:
@@ -185,6 +201,8 @@ class ProductKnowledge:
     async def extract(self, project, user, source_id, *, no_automatic_retry=False):
         require_features("product_knowledge")
         source = await self.record("product_knowledge_sources", project, source_id)
+        if flow_from_source(source):
+            raise HTTPException(409, "Business flows are reviewed directly in Teach.")
         result = await self.ai(AIOperation.KNOWLEDGE_EXTRACTION, project, user, self.public(source), KnowledgeExtraction,
             "knowledge_extraction_v1", max_retries=0 if no_automatic_retry else None,
             task_instructions="Return complete, standalone knowledge statements, not headings or fragments. "

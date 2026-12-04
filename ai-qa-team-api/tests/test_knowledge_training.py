@@ -79,6 +79,57 @@ class TrainingTests(unittest.IsolatedAsyncioTestCase):
     async def initial(self):
         return await self.approve(await self.save(await self.accept(await self.extract(await self.start()))))
 
+    async def teach_flow(self, title="Save a draft", conditions="Draft is editable", expected="Draft saved"):
+        self.counter += 1
+        return await self.client.post(self.base+"/training", json={"request_id":f"{self.counter:032x}", "title":title,
+            "business_flow":{"title":title,"role":"Editor","conditions":conditions,
+                             "steps":[{"action":"Click Save","expected":expected}]}})
+
+    async def test_business_flow_reuses_pending_review_and_approved_duplicate(self):
+        first, second = await asyncio.gather(self.teach_flow(), self.teach_flow(title="Save draft again"))
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(second.status_code, 201, second.text)
+        review = first.json()
+        self.assertEqual(review["review_id"], second.json()["review_id"])
+        self.assertEqual(review["extraction_state"], "completed")
+        self.assertIsNone(await self.service.active("P1"))
+        approved = await self.approve(await self.save(await self.accept(review)))
+        self.assertEqual(len(approved["claims"]), 1)
+        duplicate = await self.teach_flow(title="Another title")
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertIn("already approved", duplicate.json()["detail"])
+        self.usage.execute.assert_not_called()
+
+    async def test_flow_conflict_requires_a_correction_or_distinct_conditions(self):
+        original = await self.approve(await self.save(await self.accept((await self.teach_flow()).json())))
+        conflict = (await self.teach_flow(title="Alternative flow", expected="Draft rejected")).json()
+        self.assertTrue(conflict["business_flow_review"]["similar"][0]["conflict"])
+        reviewed = await self.accept(conflict)
+        collision = await self.client.post(self.base+"/training/"+reviewed["review_id"]+"/save",
+                                          json={"expected_revision":reviewed["revision"]})
+        self.assertEqual(collision.status_code, 409)
+        self.assertEqual((await self.service.active("P1"))["version_id"], original["version_id"])
+        correction = (await self.teach_flow(expected="Draft confirmed")).json()
+        self.assertEqual(correction["mode"], "correction")
+        self.assertIn("Draft saved", correction["business_flow_review"]["previous"])
+        successor = await self.approve(await self.save(await self.accept(correction)))
+        self.assertEqual(successor["claims"][0]["claim_id"], original["claims"][0]["claim_id"])
+        self.assertIn("Draft confirmed", successor["claims"][0]["statement"])
+        variation = (await self.teach_flow(conditions="Draft is locked", expected="Draft rejected")).json()
+        self.assertEqual(variation["mode"], "training")
+        self.assertEqual(variation["business_flow_review"]["similar"], [])
+        self.usage.execute.assert_not_called()
+
+    def test_conflict_detection_compares_shared_step_order(self):
+        from app.models.business_flow import BusinessFlow
+        from app.services.business_flows import flows_conflict
+        flow = BusinessFlow(title="Save", role="Editor", conditions="Draft is editable",
+                            steps=[{"action":"Validate fields","expected":"Fields accepted"},
+                                   {"action":"Click Save","expected":"Draft saved"}])
+        reversed_order = flow.model_copy(update={"steps": list(reversed(flow.steps))})
+        self.assertTrue(flows_conflict(flow, reversed_order))
+        self.assertFalse(flows_conflict(flow, reversed_order.model_copy(update={"conditions":"Draft is locked"})))
+
     async def test_discard_stale_correction_and_removal_preserves_approved_knowledge(self):
         original = await self.initial()
         pending = []
