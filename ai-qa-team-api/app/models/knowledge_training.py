@@ -15,13 +15,17 @@ class TrainingStart(Contract):
     story_id: Identifier | None = None
     claim_id: Identifier | None = None
     business_flow: BusinessFlow | None = None
+    business_flow_text: str | None = Field(default=None, min_length=1, max_length=1200)
 
     @model_validator(mode="after")
     def inputs(self):
         if self.mode == "training":
-            if sum(value is not None for value in (self.source, self.source_id, self.story_id, self.business_flow)) != 1 or self.claim_id:
+            sources = (self.source, self.source_id, self.story_id, self.business_flow, self.business_flow_text)
+            if sum(value is not None for value in sources) != 1 or self.claim_id:
                 raise ValueError("Choose one source for training")
-        elif not self.claim_id or self.source is not None or self.source_id or self.story_id or self.business_flow is not None:
+        elif not self.claim_id or any(value is not None for value in (
+            self.source, self.source_id, self.story_id, self.business_flow, self.business_flow_text,
+        )):
             raise ValueError("Choose an approved rule for correction/removal")
         return self
 

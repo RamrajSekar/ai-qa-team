@@ -50,6 +50,7 @@ export interface CatalogCase {
     title?: string | null;
     role?: string | null;
     conditions?: string | null;
+    expected_results_complete?: boolean | null;
     issues: { message: string; test_step?: number | null; flow_step?: number | null }[];
   } | null;
   steps: { description?: string; action: string; expected?: string | null }[];

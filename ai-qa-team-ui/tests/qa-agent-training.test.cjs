@@ -76,25 +76,43 @@ test('bulk reject permits discard without answering questions and removes pendin
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const {fixture,teach,confirmAll,saveApprove,base}=require('./qa-agent-fixture.cjs');let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL||'msedge'});});after(async()=>browser?.close());
-test('Teach keeps Transcript and submits ordered business flow steps directly for review',async t=>{
+test('Teach shows examples without prefilled text and submits pasted business flow notes for review',async t=>{
  const {page,calls}=await fixture(browser,t);
  await page.goto(base+'/projects/P1/knowledge');
  const source=page.getByLabel('Training source',{exact:true});
+ const notes=page.getByLabel('What should your QA Agent know?',{exact:true});
+ assert.match(await notes.getAttribute('placeholder'),/account owners/);
  await source.selectOption({label:'Transcript'});
- await page.getByText('Start seconds',{exact:true}).waitFor();
+ assert.equal(await page.getByLabel('Start seconds',{exact:true}).count(),0);
+ assert.equal(await page.getByLabel('End seconds',{exact:true}).count(),0);
+ assert.match(await notes.getAttribute('placeholder'),/\[00:12\]/);
  await source.selectOption({label:'Business flow'});
+ assert.match(await notes.getAttribute('placeholder'),/^1\. Open/);
+ assert.equal(await notes.inputValue(),'');
  await page.getByLabel('Training title').fill('Save a draft');
- await page.getByLabel('Role',{exact:true}).fill('Editor');
- await page.getByLabel('Conditions and prerequisites').fill('Draft is editable');
- await page.getByLabel('Action for step 1').fill('Validate fields');
- await page.getByLabel('Expected result for step 1').fill('Fields accepted');
- await page.getByRole('button',{name:'Add step',exact:true}).click();
- await page.getByLabel('Action for step 2').fill('Click Save');
- await page.getByLabel('Expected result for step 2').fill('Draft saved');
+ const flow='1. Validate fields\n- Click Save';
+ await notes.fill(flow);
+ assert.equal(await notes.evaluate(element=>element.matches(':placeholder-shown')),false);
  await page.getByRole('button',{name:'Teach agent',exact:true}).click();
  await page.getByRole('table',{name:'Knowledge review proposals'}).getByText('workflow',{exact:true}).waitFor();
  assert.equal(calls.filter(call=>call.path.endsWith('/extract')).length,0);
- assert.deepEqual(calls.find(call=>call.path.endsWith('/training')&&call.method==='POST').body.business_flow.steps.map(step=>step.action),['Validate fields','Click Save']);
+ assert.equal(calls.find(call=>call.path.endsWith('/training')&&call.method==='POST').body.business_flow_text,flow);
+});
+
+test('Teach sends a pasted transcript verbatim without asking for timestamps',async t=>{
+ const {page,calls}=await fixture(browser,t);
+ await page.goto(base+'/projects/P1/knowledge');
+ await page.getByLabel('Training source',{exact:true}).selectOption({label:'Transcript'});
+ await page.getByLabel('Training title').fill('Recorded walkthrough');
+ const notes=page.getByLabel('What should your QA Agent know?',{exact:true});
+ assert.equal(await notes.inputValue(),'');
+ const pasted='[00:12] Open the draft.\nClick Save after editing.';
+ await notes.fill(pasted);
+ assert.equal(await notes.evaluate(element=>element.matches(':placeholder-shown')),false);
+ await page.getByRole('button',{name:'Teach agent',exact:true}).click();
+ await page.getByRole('row',{name:'Proposal 1',exact:true}).waitFor();
+ const submitted=calls.find(call=>call.path.endsWith('/training')&&call.method==='POST').body.source;
+ assert.deepEqual(submitted,{title:'Recorded walkthrough',kind:'recording_transcript',text:pasted,segments:[]});
 });
 test('proposal approval stays local to review and failed publication preserves the saved draft',async t=>{
  const {page,context,calls,versions}=await fixture(browser,t);

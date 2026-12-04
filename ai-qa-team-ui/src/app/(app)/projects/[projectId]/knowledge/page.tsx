@@ -8,10 +8,14 @@ import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
 import { DesignStats } from "@/components/projects/DesignWorkspace";
 import AskKnowledge from "@/components/knowledge/AskKnowledge";
 import TrainingReview from "@/components/knowledge/TrainingReview";
-import BusinessFlowFields, { emptyBusinessFlow } from "@/components/knowledge/BusinessFlowFields";
 import { knowledgeRequest, type Source, type KnowledgeVersion, type TrainingSession } from "@/components/knowledge/knowledgeApi";
 
 interface Overview { sources: Source[]; versions: KnowledgeVersion[]; active_version_id: string | null }
+const sourceExamples = {
+  document: "Only account owners can invite new members. Invitations expire after seven days.",
+  recording_transcript: "[00:12] Open the draft order.\n[00:18] Click Save. The draft appears in the order list.",
+  business_flow: "1. Open the draft order.\n2. Enter the required details.\n3. Click Save.",
+};
 export default function KnowledgePage() {
   const { projectId } = useParams<{projectId:string}>();
   return <QAAgentWorkspace key={projectId} projectId={projectId} />;
@@ -33,8 +37,7 @@ function QAAgentWorkspace({projectId}:{projectId:string}) {
   const [epoch,setEpoch] = useState(0);
   const [title,setTitle] = useState(""); const [text,setText] = useState("");
   const [kind,setKind] = useState<Source["kind"] | "business_flow">("document");
-  const [flow,setFlow] = useState(emptyBusinessFlow);
-  const [start,setStart] = useState(0); const [end,setEnd] = useState(60);
+  const [flowText,setFlowText] = useState("");
   const [reviewPending,setReviewPending] = useState(false);
   const [busy,setBusy] = useState(false); const [error,setError] = useState("");
   const [evidence,setEvidence] = useState<Source | null>(null);
@@ -85,7 +88,10 @@ function QAAgentWorkspace({projectId}:{projectId:string}) {
       const source = await knowledgeRequest<Source>(base+"/sources/"+encodeURIComponent(sourceId));
       const approvedFlow = source.origin?.business_flow;
       if(!approvedFlow)throw new Error("The approved flow source is unavailable.");
-      setTitle(approvedFlow.title);setFlow(approvedFlow);setKind("business_flow");setTab("teach");requestKey.current=null;
+      const heading = approvedFlow.title + "\n";
+      setTitle(approvedFlow.title);
+      setFlowText(source.text.startsWith(heading) ? source.text.slice(heading.length) : source.text);
+      setKind("business_flow");setTab("teach");requestKey.current=null;
     });
   }
   async function revise(claimId:string,mode:"correction"|"removal") {
@@ -112,17 +118,19 @@ function QAAgentWorkspace({projectId}:{projectId:string}) {
       <fieldset disabled={busy||reviewPending} className="space-y-3 border-0 p-0 m-0">
         <label className="block">Training title<input className="border rounded w-full" value={title} maxLength={200} onChange={event=>{setTitle(event.target.value);requestKey.current=null;}} /></label>
         <label className="block">Training source<select aria-label="Training source" value={kind} onChange={event=>{setKind(event.target.value as typeof kind);requestKey.current=null;}}><option value="document">Product notes</option><option value="recording_transcript">Transcript</option><option value="business_flow">Business flow</option></select></label>
-        {kind==="recording_transcript"&&<div className="workspace-actions"><label>Start seconds<input type="number" min={0} max={1800} value={start} onChange={event=>{setStart(Number(event.target.value));requestKey.current=null;}} /></label><label>End seconds<input type="number" min={start} max={1800} value={end} onChange={event=>{setEnd(Number(event.target.value));requestKey.current=null;}} /></label></div>}
-        {kind==="business_flow" ? <BusinessFlowFields flow={flow} onChange={value=>{setFlow(value);requestKey.current=null;}} />
-          : <label className="block">What should your QA Agent know?<textarea className="border rounded w-full" rows={6} maxLength={kind==="document"?60000:12000} value={text} onChange={event=>{setText(event.target.value);requestKey.current=null;}} /></label>}
+        <label className="block">What should your QA Agent know?
+          <textarea aria-label="What should your QA Agent know?" className="border rounded w-full" rows={6} placeholder={sourceExamples[kind]}
+            maxLength={kind==="business_flow"?1200:60000} value={kind==="business_flow"?flowText:text}
+            onChange={event=>{(kind==="business_flow"?setFlowText:setText)(event.target.value);requestKey.current=null;}} />
+        </label>
         <button className="workspace-button workspace-primary" disabled={!ready||!title.trim()||
-          (kind==="business_flow" ? !flow.role.trim()||!flow.conditions.trim()||flow.steps.some(step=>!step.action.trim()||!step.expected.trim()) : !text.trim())} onClick={()=>void act(async()=>{
+          !(kind==="business_flow"?flowText:text).trim()} onClick={()=>void act(async()=>{
           requestKey.current ||=crypto.randomUUID().replaceAll("-","");
           if(kind==="business_flow"){
-            choose(await knowledgeRequest<TrainingSession>(base+"/training",{request_id:requestKey.current,title,mode:"training",business_flow:{...flow,title}}));
-            setFlow(emptyBusinessFlow);setTitle("");requestKey.current=null;await load();return;
+            choose(await knowledgeRequest<TrainingSession>(base+"/training",{request_id:requestKey.current,title,mode:"training",business_flow_text:flowText}));
+            setFlowText("");setTitle("");requestKey.current=null;await load();return;
           }
-          const review=await knowledgeRequest<TrainingSession>(base+"/training",{request_id:requestKey.current,title,mode:"training",source:{title,kind,text:kind==="document"?text:"",segments:kind==="document"?[]:[{start_seconds:start,end_seconds:end,text}]}});
+          const review=await knowledgeRequest<TrainingSession>(base+"/training",{request_id:requestKey.current,title,mode:"training",source:{title,kind,text,segments:[]}});
           choose(review);
           // Only this intentional submission starts extraction. Mount/refresh never does.
           try{choose(await knowledgeRequest<TrainingSession>(base+"/training/"+review.review_id+"/extract",{},"Extracting knowledge…"));setText("");setTitle("");requestKey.current=null;}
@@ -160,6 +168,6 @@ function QAAgentWorkspace({projectId}:{projectId:string}) {
       {!!current?.claims.length && <div className="workspace-table-scroll design-table" role="region" aria-label="Approved knowledge list" tabIndex={0}><table aria-label="Current approved knowledge"><thead><tr><th className="p-3">Knowledge</th><th className="p-3">Source / topic</th><th className="p-3">Category</th><th className="p-3">Information type</th><th className="p-3">Actions</th></tr></thead><tbody>{current.claims.map(claim=><tr key={claim.claim_id} id={`claim-${current.version_id}-${claim.claim_id}`} aria-label="Approved rule"><td className="p-3 min-w-48 whitespace-normal break-words">{claim.statement}</td><td className="p-3">{data.sources.find(source=>source.source_id===claim.source_id)?.title || "Product knowledge"}</td><td className="p-3">{claim.category.replaceAll("_"," ")}</td><td className="p-3">{claim.epistemic_status}</td><td className="p-3"><div className="flex w-max flex-nowrap items-center gap-2"><IconAction action="review" label="Review" onClick={()=>void inspect(claim.source_id)} /><IconAction action="edit" label="Edit" disabled={busy||reviewPending} onClick={()=>void revise(claim.claim_id,"correction")} /><IconAction action="remove" label="Remove" disabled={busy||reviewPending} onClick={()=>void revise(claim.claim_id,"removal")} /></div></td></tr>)}</tbody></table></div>}
     </section>
     </div>{error&&<p role="alert">{error}{kind!=="business_flow" && " Completed extraction is retained. Refresh or resume the saved review; do not repeat an uncertain AI request blindly."}</p>}
-    <WorkspaceDialog open={!!evidence} onClose={()=>setEvidence(null)} title="Source evidence"><h2>{evidence?.title}</h2><p className="whitespace-pre-wrap">{evidence?.kind==="document"?evidence.text:evidence?.segments.map(segment=>`[${segment.start_seconds}–${segment.end_seconds}s] ${segment.text}`).join("\n")}</p><button className="workspace-button" onClick={()=>setEvidence(null)}>Close evidence</button></WorkspaceDialog>
+    <WorkspaceDialog open={!!evidence} onClose={()=>setEvidence(null)} title="Source evidence"><h2>{evidence?.title}</h2><p className="whitespace-pre-wrap">{evidence?.segments.length?evidence.segments.map(segment=>`[${segment.start_seconds}–${segment.end_seconds}s] ${segment.text}`).join("\n"):evidence?.text}</p><button className="workspace-button" onClick={()=>setEvidence(null)}>Close evidence</button></WorkspaceDialog>
   </div>;
 }

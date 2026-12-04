@@ -68,7 +68,9 @@ class KnowledgeTestDesign:
                 "Basic covers a focused check; Medium combines relevant conditions; Advanced covers multi-step or edge conditions only when supported. "
                 "Never invent behavior, data constraints or expectations to increase complexity. Return fewer distinct cases when the approved scope is limited. "
                 "When an approved business flow matches the scenario's role, conditions, and outcome, select its ID in business_flow_claim_id. "
-                "Copy the applicable ordered actions and expected results as written. Map each copied flow step to its test procedure step "
+                "Copy the applicable ordered actions and any stated expected results as written. "
+                "When the flow omits an expected result, use only the supplied story or other approved rules for it. "
+                "Map each copied flow step to its test procedure step "
                 "in business_flow_steps using one-based indices, and cite the flow in rule_references. "
                 "If no flow clearly applies, return null and an empty mapping. Do not force the happy path onto a negative or exception case.")
         items = result.testcases[:count]
@@ -89,10 +91,11 @@ class KnowledgeTestDesign:
                 if scenario_flows and flow_id not in scenario_flows:
                     issues.insert(0, {"message": "The selected flow differs from the scenario’s approved flow. Confirm the intended path."})
                 role = item.role or scenario.get("role")
-                if role and normalized(role) != normalized(flow.role):
+                if role and flow.role and normalized(role) != normalized(flow.role):
                     issues.insert(0, {"message": f"Confirm whether this test should use the approved flow role: {flow.role}"})
                 plan["business_flow_check"] = {"status": "needs_review" if issues else "checked", "title": flow.title,
                                                "role": flow.role, "conditions": flow.conditions,
+                                               "expected_results_complete": all(step.expected for step in flow.steps),
                                                "claim_id": flow_id, "knowledge_version_id": context["knowledge"]["version_id"],
                                                "issues": issues}
                 plan["rule_references"] = list(dict.fromkeys([flow_id, *plan["rule_references"]]))

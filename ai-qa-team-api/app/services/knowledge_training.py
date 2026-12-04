@@ -5,6 +5,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
+from pydantic import ValidationError
+from app.models.business_flow import BusinessFlow
 from app.models.product_knowledge import KnowledgeDraft, KnowledgeSourceInput
 from app.services.business_flows import FLOW_PREFIX, flow_claim_id, flow_from_source, flows_conflict, sourced_flows
 from app.services.product_knowledge import ProductKnowledge
@@ -85,6 +87,12 @@ class KnowledgeTraining:
         require_features("product_knowledge")
         if payload.business_flow is not None:
             return await self.start_business_flow(project, actor, payload.business_flow, payload.request_id)
+        if payload.business_flow_text is not None:
+            try:
+                flow = BusinessFlow.from_notes(payload.title, payload.business_flow_text)
+            except ValidationError as exc:
+                raise HTTPException(422, "Enter up to 10 flow steps of 240 characters each. The complete flow, including its title, must fit 1200 characters.") from exc
+            return await self.start_business_flow(project, actor, flow, payload.request_id)
         if payload.source_id:
             await self.knowledge.record("product_knowledge_sources", project, payload.source_id)
             previous_review = await self.rows.find_one({"project_id": project, "source_id": payload.source_id})
@@ -93,7 +101,7 @@ class KnowledgeTraining:
         identity = payload.source_id or payload.request_id
         key = self.key(project, identity)
         existing = await self.rows.find_one({"_id": key, "project_id": project})
-        fingerprint = digest(payload.model_dump(exclude={"request_id", "business_flow"}))
+        fingerprint = digest(payload.model_dump(exclude={"request_id", "business_flow", "business_flow_text"}))
         if existing:
             if existing["input_digest"] != fingerprint:
                 raise HTTPException(409, "This training request already has different inputs.")
