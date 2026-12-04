@@ -83,5 +83,38 @@ test('story description evidence is labelled separately from acceptance criteria
  await context.route(url=>url.origin==='http://feature-api.test'&&url.pathname.endsWith('/stories/ST1/analysis'),route=>route.fulfill({headers,json:analysis}));
  await page.goto(base+'/projects/P1/stories/ST1');
  await page.getByText('Story description: Employee, Guest, Agent',{exact:true}).waitFor();
+ await page.locator('blockquote strong').filter({hasText:/^Story description:$/}).waitFor();
  assert.equal(await page.getByText('Acceptance criterion: Employee, Guest, Agent',{exact:true}).count(),0);
+});
+
+test('findings paginate in tens and preserve decisions while filtering',async t=>{
+ const browser=await chromium.launch({headless:true,channel:'msedge'});t.after(()=>browser.close());
+ const {page,context}=await fixture(browser,t);
+ const analysis={analysis_id:'b'.repeat(32),status:'needs_review',stale:false,summary:'Review the findings.',analysis_mode:'story_only',knowledge_version_id:null,
+  findings:Array.from({length:12},(_,index)=>({finding_id:`F${index+1}`,category:index===11?'gap':'ambiguity',severity:'warning',description:`Finding ${index+1}`,question:'What should happen?'}))};
+ await context.route(url=>url.origin==='http://feature-api.test'&&url.pathname.endsWith('/stories/ST1/analysis'),route=>route.fulfill({
+  headers:{'access-control-allow-origin':base,'access-control-allow-credentials':'true'},json:analysis,
+ }));
+ await page.goto(base+'/projects/P1/stories/ST1');
+ const table=page.getByRole('table',{name:'Findings'}), paging=page.getByRole('navigation',{name:'Findings pagination'});
+ const first=table.getByRole('row').filter({has:page.getByText('Finding 1',{exact:true})});
+ await first.getByLabel('Decision',{exact:true}).selectOption('clarified');
+ await first.getByLabel('Clarification',{exact:true}).fill('The original edit.');
+ const category=page.getByLabel('Finding category',{exact:true});
+ assert.equal(await category.evaluate(select=>getComputedStyle(select.closest('label')).display),'flex');
+ const headerWeight=await table.getByRole('columnheader',{name:'Category'}).evaluate(cell=>Number(getComputedStyle(cell).fontWeight));
+ const styles=await first.getByRole('cell').first().evaluate(cell=>({weight:Number(getComputedStyle(cell).fontWeight),align:getComputedStyle(cell).verticalAlign}));
+ assert.ok(headerWeight>styles.weight);
+ assert.equal(styles.align,'top');
+ assert.equal(await table.locator('tbody tr').count(),10);
+ await paging.getByRole('button',{name:'Next'}).click();
+ await paging.getByText('Showing 11–12 of 12 findings').waitFor();
+ assert.equal(await table.locator('tbody tr').count(),2);
+ assert.equal(await paging.getByRole('button',{name:'Next'}).isDisabled(),true);
+ await category.selectOption('gap');
+ await table.getByText('Finding 12',{exact:true}).waitFor();
+ assert.equal(await table.locator('tbody tr').count(),1);
+ assert.equal(await paging.count(),0);
+ await category.selectOption('all');
+ assert.equal(await first.getByLabel('Clarification',{exact:true}).inputValue(),'The original edit.');
 });
