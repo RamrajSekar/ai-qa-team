@@ -14,7 +14,6 @@ interface Analysis {
   comparison_state?:string;
   reviewed_by_name?: string;
   analysis_mode?: "story_only" | "knowledge_aware";
-  excluded_knowledge_claims?: {claim_id:string;statement:string;source_id:string;reason:string}[];
   findings: { finding_id: string; category: string; severity: string; description: string; question: string;
     criterion_quote?: string; story_quote?: string; story_field?: string; knowledge_claim_id?: string }[];
   resolutions?: { finding_id: string; decision: "clarified" | "dismissed"; rationale: string }[];
@@ -70,6 +69,8 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
   const approvalState=analysis?.story_approval?.state || manual?.approval?.state || (storyApproval?"approved":analysis?.status==="reviewed"&&!analysis.stale?"approved":analysis?.stale?"needs_review":"in_review");
   const manualBasis=analysis?.story_approval?.basis==="manual_review"||(!analysis&&manual?.approval?.basis==="manual_review");
   const reviewer=analysis?.story_approval?.approved_by_name||manual?.approval?.approved_by_name||storyApproval?.name||analysis?.reviewed_by_name||"Reviewer name unavailable";
+  const comparisonState = analysis?.comparison_state ??
+    (!analysis?.knowledge_version_id || analysis.analysis_mode === "story_only" ? "not_compared" : analysis.stale ? "needs_refresh" : "current");
   const canResolve = canReview && analysis?.status === "needs_review" && !analysis.stale
     && !analysis.findings.some(item => item.category === "knowledge_conflict");
   const visibleFindings = analysis?.findings.filter(finding => (analysis.stale || finding.category !== "knowledge_conflict")
@@ -94,6 +95,7 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
     <p role="status"><DesignBadge>{!loaded?"Loading":error&&!analysis?"Unavailable":approvalState==="approved"?"Approved":approvalState==="needs_review"?"Needs review":"In review"}</DesignBadge></p>
     {approvalState==="approved"&&<p className="text-sm text-emerald-700">Story review completed · {reviewer}</p>}
     {!analysis&&manualBasis&&<p className="text-sm">Not analyzed. Approved through manual review.</p>}
+    {loaded && (analysis || manual || !error) && <p className="text-sm">Knowledge comparison: {comparisonState === "current" ? "Current" : comparisonState === "needs_refresh" ? "Needs refresh" : "Not compared"}.</p>}
     <WorkspaceDialog open={manualOpen} title="Approve manually" onClose={()=>{if(!busy)setManualOpen(false);}}>
       {manualOpen&&manual?.story&&<div className="space-y-3"><p>Review this story for test design. This does not analyze it or approve product knowledge.</p>
         <h3 className="font-semibold">{manual.story.title}</h3><p className="whitespace-pre-wrap">{manual.story.description}</p><p className="whitespace-pre-wrap">{manual.story.acceptance_criteria||"No acceptance criteria provided."}</p>
@@ -107,10 +109,9 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
       </div>}
     </WorkspaceDialog>
     {analysis && <>
-      <p className="text-sm">{analysis.comparison_state==="needs_refresh"||(!analysis.comparison_state&&analysis.stale&&analysis.analysis_mode!=="story_only")?"Knowledge comparison: Needs refresh.":analysis.analysis_mode==="story_only"?"Story-only review.":"Knowledge comparison: Current."}</p>
-      {analysis.stale&&<p className="text-sm">{approvalState==="approved"?"Approval is retained. Refresh the comparison before knowledge-aware generation.":"Inputs changed. Review the latest story."}</p>}
+      {analysis.stale && approvalState !== "approved" && <p className="text-sm">Inputs changed. Review the latest story.</p>}
+      {analysis.stale && approvalState === "approved" && comparisonState === "needs_refresh" && <p className="text-sm">Approval is retained. Refresh the comparison before knowledge-aware generation.</p>}
       <details className="space-y-3" open={!analysis.stale}><summary>{analysis.stale?"Previous findings":"Findings"} ({analysis.findings.length})</summary>
-      {!!analysis.excluded_knowledge_claims?.length&&<section aria-label="Excluded knowledge rules"><h3>Excluded source rules</h3><p>Story-derived rules cannot validate the same story.</p><ul>{analysis.excluded_knowledge_claims.map(claim=><li key={claim.claim_id}><strong>{claim.statement}</strong> — {claim.reason}</li>)}</ul></section>}
       <label className="story-analysis-filter">Finding category<select aria-label="Finding category" value={category} onChange={event => {
         setCategory(event.target.value);
         setFindingsPage(1);

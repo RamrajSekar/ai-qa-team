@@ -48,6 +48,7 @@ test('select approved cases, create Release/Cycle execution, record and retain s
 });
 test('Test Cases removes standalone result entry and retains execution creation',async t=>{
  const{page,calls}=await fixture(t);await page.goto(base+'/projects/P1/testcases');await page.getByRole('button',{name:'Review test case'}).first().waitFor();
+ assert.deepEqual((await page.getByRole('columnheader').allTextContents()).slice(-2),['History','Actions']);
  assert.equal(await page.getByRole('button',{name:'Record manual result'}).count(),0);
  assert.equal(await page.getByText('Visual execution specification',{exact:true}).count(),0);
  assert.equal(calls.filter(call=>call.method==='POST').length,0);
@@ -128,4 +129,18 @@ test('execution and saved result share the snapshot dialog with independent evid
  await snapshots.getByText(/0 of 3 attached/).waitFor();
  await attach();
  assert.deepEqual([...uploads.keys()],['',runId]);
+});
+
+test('latest execution details appear in History next to Actions',async t=>{
+ const {page,results}=await fixture(t,{failedExecution:true});
+ results[0].executor_display_name='Fixture Tester';
+ results[0].recorded_at='2026-11-13T12:00:00Z';
+ await page.goto(base+'/projects/P1/testcases');
+ const row=page.getByRole('row').filter({has:page.getByRole('button',{name:'Save a draft',exact:true})});
+ const history=row.getByRole('cell').nth(4);
+ await history.getByText('Latest manual execution',{exact:true}).waitFor();
+ await history.getByText('Executed by Fixture Tester',{exact:true}).waitFor();
+ assert.equal(await history.getByText('failed',{exact:true}).count(),1);
+ assert.equal(await history.locator('time').getAttribute('datetime'),'2026-11-13T12:00:00.000Z');
+ assert.match(await history.getByRole('link',{name:'Execution for TC1'}).getAttribute('href'),/execution=e{32}$/);
 });

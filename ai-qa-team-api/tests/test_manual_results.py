@@ -157,6 +157,10 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code,201)
         self.assertEqual(response.json()['executor_id'],'tester')
         self.assertEqual(response.json()['executor_display_name'],'Fixture Tester')
+        history = (await self.client.get(self.base, params={'case_ids': 'TC1'})).json()['TC1']
+        self.assertEqual(history['approved_by_display_name'], self.version['approved_by_display_name'])
+        self.assertEqual(history['manual']['executor_display_name'], 'Fixture Tester')
+        self.assertEqual(history['manual']['recorded_at'], response.json()['recorded_at'])
         self.user['name']='Renamed Tester'
         again=await self.record()
         self.assertEqual(again.json()['executor_display_name'],'Fixture Tester')

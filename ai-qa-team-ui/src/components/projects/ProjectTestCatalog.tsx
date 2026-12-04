@@ -21,6 +21,10 @@ import TestDesignReview from "./TestDesignReview";
 export interface CatalogCase {
   updated_at?: string;
   created_by?: string;
+  created_at?: string;
+  approved_version_id?: string | null;
+  approved_by_display_name?: string | null;
+  rejected_by?: string | null;
   requirements_context_id?: string;
   requirements_review_required?: boolean;
   requirements_review_release?: string;
@@ -44,7 +48,48 @@ export interface CatalogCase {
   steps: { description?: string; action: string; expected?: string | null }[];
 }
 
-type ResultSummary = { design_status?: string | null; approved_version_id: string | null; manual: { verdict: string; recorded_at: string; execution_id?: string | null; version_id?: string } | null; automated: { verdict: string; recorded_at: string; execution_id?: string | null; version_id?: string } | null };
+function HistoryDate({ value, includeTime = false }: { value?: string; includeTime?: boolean }) {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return "Not recorded";
+  return <time dateTime={date.toISOString()}>{includeTime ? date.toLocaleString() : date.toLocaleDateString()}</time>;
+}
+
+function CatalogHistory({ createdAt, createdBy, review, children }: {
+  createdAt?: string; createdBy?: string; review?: { label: string; actor?: string | null };
+  children?: React.ReactNode;
+}) {
+  return <dl className="space-y-1 text-xs">
+    <div><dt className="inline font-semibold">Created date</dt>{" "}
+      <dd className="inline"><HistoryDate value={createdAt} /></dd>
+    </div>
+    <div><dt className="inline font-semibold">Created by</dt>{" "}
+      <dd className="inline [overflow-wrap:anywhere]">{createdBy || "Not recorded"}</dd>
+    </div>
+    {review && <div><dt className="inline font-semibold">{review.label}</dt>{" "}
+      <dd className="inline [overflow-wrap:anywhere]">{review.actor || "Not recorded"}</dd>
+    </div>}
+    {children}
+  </dl>;
+}
+
+type LatestExecution = { verdict: string; recorded_at: string; execution_id?: string | null; executor_display_name?: string | null };
+type ResultSummary = { design_status?: string | null; approved_version_id: string | null; approved_by_display_name?: string | null; manual: LatestExecution | null; automated: LatestExecution | null };
+
+function ExecutionHistory({ label, result, empty, executionLink, testcaseId }: {
+  label: string; result?: LatestExecution | null; empty: string; executionLink?: string; testcaseId: string;
+}) {
+  return <div className="mt-2 border-t pt-1.5">
+    <dt className="font-semibold">{label}</dt>
+    <dd className="space-y-0.5">
+      {result ? <>
+        <DesignBadge>{result.verdict.replaceAll("_", " ")}</DesignBadge>
+        <div>Recorded <HistoryDate value={result.recorded_at} includeTime /></div>
+        {result.executor_display_name && <div className="[overflow-wrap:anywhere]">Executed by {result.executor_display_name}</div>}
+        {executionLink && <Link className="design-result-link" aria-label={`Execution for ${testcaseId}`} href={executionLink}>Execution</Link>}
+      </> : empty}
+    </dd>
+  </div>;
+}
 
 export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "testcases" }) {
   const { projectId } = useParams<{ projectId: string }>();
@@ -180,23 +225,39 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
         {visibleCount === 0 && <DesignState title={count ? "No matching records" : `No ${title.toLowerCase()} on this page`}><p>{count ? "Adjust your search or status filter." : "Add a record or generate from a source above. Scenarios describe coverage; test cases define steps and explicit expected results."}</p></DesignState>}
         {visibleCount > 0 && <div className="workspace-table-scroll design-table" role="region" aria-label={`${title} table; scroll for all columns`} tabIndex={0}>
           <table><thead><tr>{manualEnabled && <th>Select</th>}<th>{kind === "scenarios" ? "Scenario" : "Test case"}</th><th>Source</th><th>{kind === "scenarios" ? "Status" : "Design status"}</th>
-            {manualEnabled && <th>Latest manual result</th>}{kind === "testcases" && automationEnabled && <th>Latest automated result</th>}<th>Actions</th></tr></thead>
+            <th scope="col">History</th><th>Actions</th></tr></thead>
           <tbody>{kind === "scenarios" ? visibleScenarios.map(scenario => <tr key={scenario.scenario_id}>
             <td><span className="design-record-id">{scenario.scenario_id}</span><button className="design-title-link" onClick={() => setSelected(scenario)}>{scenario.title}</button><p className="design-excerpt">{scenario.purpose || scenario.description || "Coverage intent"}</p></td>
             <td><Link className="design-back-link" href={`${projectPath}/stories/${encodeURIComponent(scenario.story_id)}`}>{scenario.story_id}</Link></td>
-            <td><DesignBadge tone={scenario.approved && !scenario.requirements_review_required ? "positive" : "warning"}>{scenario.requirements_review_required ? "Needs review" : scenario.approved ? "Approved" : "In Review"}</DesignBadge></td>
+            <td><DesignBadge tone={scenario.approved && !scenario.requirements_review_required ? "positive" : "warning"}>{scenario.requirements_review_required ? "Needs review" : scenario.approved ? "Approved" : scenario.status === "rejected" ? "Rejected" : "In Review"}</DesignBadge></td>
+            <td className="min-w-44 align-top"><CatalogHistory createdAt={scenario.created_at} createdBy={scenario.created_by}
+              review={scenario.approved ? { label: "Approved by", actor: scenario.approved_by }
+                : scenario.status === "rejected" ? { label: "Rejected by", actor: scenario.rejected_by } : undefined} /></td>
             <td><div className="design-row-actions"><IconAction action="review" label="Review scenario" onClick={() => setSelected(scenario)} />{scenario.created_by === user?.email && <><IconAction action="edit" label="Edit scenario" onClick={() => setEditingScenario(scenario)} /><IconAction action="delete" label="Delete scenario" disabled={deleting} onClick={() => { setActionError(""); setDeleteId(scenario.scenario_id); }} /></>}</div></td>
-          </tr>) : visibleCases.map(testcase => <tr key={testcase.testcase_id}>
+          </tr>) : visibleCases.map(testcase => {
+            const result = summaries?.[testcase.testcase_id];
+            const manualExecutionId = result?.manual?.execution_id;
+            return <tr key={testcase.testcase_id}>
             {manualEnabled && <td><input type="checkbox" aria-label={`Select ${testcase.testcase_id}`} checked={selectedCases.some(item => item.testcase_id === testcase.testcase_id)} disabled={!summaries?.[testcase.testcase_id]?.approved_version_id || (selectedCases.length >= 10 && !selectedCases.some(item => item.testcase_id === testcase.testcase_id))} onChange={event => { const version = summaries?.[testcase.testcase_id]?.approved_version_id; if (version) setSelectedCases(rows => event.target.checked ? [...rows, { testcase_id: testcase.testcase_id, version_id: version, title: testcase.title }] : rows.filter(item => item.testcase_id !== testcase.testcase_id)); }} /></td>}
             <td><span className="design-record-id">{testcase.testcase_id} · {testcase.complexity || "Unspecified complexity"}</span><button className="design-title-link" onClick={() => setReviewCase(testcase)}>{testcase.title}</button>{testcase.description && <p className="design-excerpt">{testcase.description}</p>}</td>
             <td><Link className="design-back-link design-source-link" href={`${projectPath}/scenarios?review=${encodeURIComponent(testcase.scenario_id)}`}>{testcase.scenario_id}</Link></td>
             <td><DesignBadge>{designStatusLabel(designStatus(testcase))}</DesignBadge></td>
-            {manualEnabled && <td>{summaries ? <DesignBadge>{summaries[testcase.testcase_id]?.manual?.verdict.replaceAll("_", " ") || "Not run"}</DesignBadge> : (summaryError ? "Unavailable" : "Loading…")}{summaries?.[testcase.testcase_id]?.manual?.execution_id && <Link className="design-result-link" aria-label={`Execution for ${testcase.testcase_id}`} href={`${projectPath}/test-execution?execution=${encodeURIComponent(summaries[testcase.testcase_id].manual!.execution_id!)}`}>Execution</Link>}</td>}
-            {automationEnabled && <td>{summaries?.[testcase.testcase_id]?.automated?.verdict.replaceAll("_", " ") || "Not recorded in this result system"}</td>}
+            <td className="min-w-44 align-top">
+              <CatalogHistory createdAt={testcase.created_at} createdBy={testcase.created_by}
+                review={testcase.status === "rejected" ? { label: "Rejected by", actor: testcase.rejected_by }
+                  : testcase.approved_version_id || result?.approved_version_id ? { label: "Approved by", actor: result?.approved_by_display_name || testcase.approved_by_display_name } : undefined}>
+                {manualEnabled && <ExecutionHistory label="Latest manual execution" result={result?.manual}
+                  empty={summaries ? "Not run" : summaryError ? "Unavailable" : "Loading…"} testcaseId={testcase.testcase_id}
+                  executionLink={manualExecutionId ? `${projectPath}/test-execution?execution=${encodeURIComponent(manualExecutionId)}` : undefined} />}
+                {automationEnabled && <ExecutionHistory label="Latest automated execution" result={result?.automated}
+                  empty="Not recorded in this result system" testcaseId={testcase.testcase_id} />}
+              </CatalogHistory>
+            </td>
             <td><div className="design-row-actions"><IconAction action="review" label="Review test case" onClick={() => setReviewCase(testcase)} />
               {testcase.created_by === user?.email && <><IconAction action="edit" label="Edit test case" onClick={() => setEditingCase(testcase)} /><IconAction action="delete" label="Delete test case" disabled={deleting} onClick={() => { setActionError(""); setDeleteId(testcase.testcase_id); }} /></>}
             </div></td>
-          </tr>)}</tbody></table>
+          </tr>;
+          })}</tbody></table>
         </div>}
         <nav className="design-pagination" aria-label="Catalog pages">
           <button className="workspace-button" disabled={page === 0} onClick={() => { setPage(page - 1); setSelectedCases([]); setQuery(""); setStatusFilter("all"); }}>Previous</button>
@@ -213,7 +274,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
             setReviewCase(null);
             setApprovalMessage("Test case approved.");
             setCases(rows => rows.map(row => row.testcase_id === reviewCase.testcase_id ? { ...row, status: "approved" } : row));
-            void loadSummaries(cases);
+            void load();
           }} />}
         </div>
       </WorkspaceDialog>}

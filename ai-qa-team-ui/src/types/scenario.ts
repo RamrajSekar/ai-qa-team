@@ -19,6 +19,8 @@ export interface Scenario {
   status: string;
   created_by?: string;
   created_at?: string;
+  approved_by?: string | null;
+  rejected_by?: string | null;
 
   generated_by_agent?: string;
   complexity?: string;

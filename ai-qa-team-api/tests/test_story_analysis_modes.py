@@ -127,10 +127,10 @@ class StoryAnalysisModes(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(self.base + f'/stories/ST1/analysis/{result["analysis_id"]}/review', json={"resolutions": []})
         self.assertEqual(response.status_code, 403)
 
-    async def explicit(self,mode,findings=None):
+    async def explicit(self,mode,findings=None,compared=None):
         import json
         from types import SimpleNamespace
-        self.usage.execute.return_value=SimpleNamespace(text=json.dumps({"summary":"Review supplied inputs","findings":findings or []}))
+        self.usage.execute.return_value=SimpleNamespace(text=json.dumps({"summary":"Review supplied inputs","findings":findings or [],"compared_knowledge_claim_ids":compared or []}))
         return await self.service.analyze("P1",self.user,"ST1",analysis_mode=mode)
 
     async def mixed(self):
@@ -168,6 +168,10 @@ class StoryAnalysisModes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['knowledge_version_id'],approved['version_id'])
         self.assertEqual(result['included_knowledge_claim_ids'],['K1'])
         self.assertEqual(result['excluded_knowledge_claims'][0]['claim_id'],'K2')
+        self.assertEqual((await self.service.latest_analysis('P1','ST1',include_review_state=True))['comparison_state'],'not_compared')
+        self.assertEqual((await self.service.analysis_summaries('P1',['ST1']))['ST1']['comparison_state'],'not_compared')
+        self.db['story_analyses'].docs[-1].pop('compared_knowledge_claim_ids')
+        self.assertEqual((await self.service.analysis_summaries('P1',['ST1']))['ST1']['comparison_state'],'not_compared')
         self.assertEqual(len((await self.service.active('P1'))['claims']),2)
         await self.service.review_analysis('P1','reviewer','ST1',result['analysis_id'],ReviewStoryAnalysis(resolutions=[]))
         with self.assertRaises(HTTPException):await self.service.generation_context('P1','ST1')
@@ -177,13 +181,30 @@ class StoryAnalysisModes(unittest.IsolatedAsyncioTestCase):
         self.db['product_knowledge_sources'].docs[0]['origin']={'kind':'story','story_id':'ST1'}
         with self.assertRaises(HTTPException) as failure:await self.explicit('knowledge_aware')
         self.assertEqual(failure.exception.status_code,409)
-        self.assertIn('K1',failure.exception.detail);self.assertIn('Story clarity',failure.exception.detail)
+        self.assertEqual(failure.exception.detail,'Choose Story clarity to analyze this story.')
         self.usage.execute.assert_not_called()
         # Legacy callers retain their original rejection; no hidden fallback.
         with self.assertRaises(HTTPException):await self.analysis()
         self.usage.execute.assert_not_called()
         result=await self.explicit('story_only')
         self.assertEqual(result['analysis_mode'],'story_only')
+
+    async def test_comparison_can_confirm_independent_rule_without_any_findings(self):
+        await self.mixed()
+        result = await self.explicit('knowledge_aware', compared=['K1'])
+        self.assertEqual(result['compared_knowledge_claim_ids'], ['K1'])
+        self.assertEqual((await self.service.analysis_summaries('P1', ['ST1']))['ST1']['comparison_state'], 'current')
+        self.db['stories'].docs[0]['description'] = 'Different description'
+        detail = await self.service.latest_analysis('P1', 'ST1', include_review_state=True)
+        self.assertEqual(detail['comparison_state'], 'needs_refresh')
+
+    async def test_compared_ids_require_independent_expected_sources(self):
+        await self.mixed()
+        for mode, claim in (('knowledge_aware', 'K2'), ('knowledge_aware', 'K_missing'), ('story_only', 'K1')):
+            with self.assertRaises(HTTPException) as error:
+                await self.explicit(mode, compared=[claim])
+            self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(self.db['story_analyses'].docs, [])
 
     async def test_excluded_and_foreign_claim_citations_are_rejected(self):
         await self.mixed()

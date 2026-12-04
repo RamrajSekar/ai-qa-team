@@ -70,6 +70,8 @@ class ScenarioResponse(BaseModel):
     status: str = "pending"
     created_by: Optional[str] = None
     created_at: Optional[str] = None
+    approved_by: Optional[str] = None
+    rejected_by: Optional[str] = None
     generated_by_agent: Optional[str] = None
     complexity: Optional[str] = None
     approved: bool = False

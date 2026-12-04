@@ -60,7 +60,11 @@ class TestResults:
         for row in rows:
             record = row["latest"]
             if record["mode"] in ("manual", "automated"):
-                result[record["testcase_id"]][record["mode"]] = {**{key: record[key] for key in ("run_id", "mode", "verdict", "recorded_at")}, "version_id": record["specification"]["version_id"], "execution_id": record.get("execution_id")}
+                result[record["testcase_id"]][record["mode"]] = {
+                    **{key: record[key] for key in ("run_id", "mode", "verdict", "recorded_at")},
+                    "version_id": record["specification"]["version_id"], "execution_id": record.get("execution_id"),
+                    "executor_display_name": record.get("executor_display_name"),
+                }
         return result
 
     @staticmethod

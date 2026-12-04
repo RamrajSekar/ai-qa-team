@@ -373,8 +373,7 @@ class ProductKnowledge:
                 raise HTTPException(409, "No approved product knowledge is available. Choose Story clarity explicitly.")
             knowledge, excluded = await self.analysis_knowledge(project, story_id, knowledge)
             if not knowledge["claims"]:
-                names = "; ".join(item["claim_id"] + ": " + item["statement"][:120] for item in excluded)
-                raise HTTPException(409, "No independently sourced approved rules remain. Excluded same-story rules: " + names + ". Choose Story clarity explicitly; no AI request was made.")
+                raise HTTPException(409, "Choose Story clarity to analyze this story.")
         elif knowledge:
             # Preserve omitted-mode callers and legacy records' original safeguards.
             await self.independent_knowledge(project, story_id, knowledge)
@@ -388,18 +387,29 @@ class ProductKnowledge:
                  "criterion_quote must quote acceptance criteria only; use null when not applicable. "
                  "For description/title/out_of_scope evidence, use story_quote with the matching story_field. "
                  "Copy exact source wording, punctuation and capitalization; preserve line breaks where possible. "
-                 "In story_only mode, knowledge_claim_id must be null and knowledge_conflict is prohibited. "
+                 "In compared_knowledge_claim_ids, list only supplied expected rules that directly apply "
+                 "to the story and were checked, including rules it agrees with. Use an empty list "
+                 "if no supplied expected rules apply. In story_only mode, use an empty list, "
+                 "set knowledge_claim_id to null and do not report knowledge conflicts. "
                  "Do not invent source IDs or use placeholder IDs."},
             StoryAnalysisResult, "story_analysis_v1", max_retries=0, story_id=story_id)
         allowed_claims = {claim["claim_id"] for claim in knowledge["claims"]} if knowledge else set()
+        expected_claims = {claim["claim_id"] for claim in (knowledge or {}).get("claims", [])
+                           if claim["epistemic_status"] == "expected"}
+        compared_claims = set(result.compared_knowledge_claim_ids)
+        if not compared_claims.issubset(expected_claims):
+            raise HTTPException(502, "AI returned an unsupported comparison reference. No analysis was saved.")
         if len({finding.finding_id for finding in result.findings}) != len(result.findings):
             raise HTTPException(502, "AI findings had duplicate identifiers.")
         for finding in result.findings:
             self.validate_finding_evidence(finding,story,allowed_claims,mode)
+            if finding.knowledge_claim_id in expected_claims:
+                compared_claims.add(finding.knowledge_claim_id)
         identity = uuid4().hex
         document = {**result.model_dump(), "_id": identity, "analysis_id": identity, "project_id": project,
                     "story_id": story_id, "story_digest": digest(story), "analysis_mode": mode,
                     "knowledge_version_id": knowledge["version_id"] if knowledge else None,
+                    "compared_knowledge_claim_ids": sorted(compared_claims),
                     "status": "needs_review", "created_at": datetime.now(timezone.utc).isoformat()}
         if analysis_mode:
             document.update(analysis_scope_version=1,
@@ -531,6 +541,23 @@ class ProductKnowledge:
 
 
     @staticmethod
+    def comparison_state(row, knowledge, stale):
+        if not row or row.get("analysis_mode", "knowledge_aware") != "knowledge_aware":
+            return "not_compared"
+        if "compared_knowledge_claim_ids" in row:
+            compared = bool(row["compared_knowledge_claim_ids"])
+        else:
+            # Older analyses only recorded which rules were used in findings.
+            expected = {claim["claim_id"] for claim in (knowledge or {}).get("claims", [])
+                        if claim["epistemic_status"] == "expected"}
+            if "included_knowledge_claim_ids" in row:
+                expected.intersection_update(row["included_knowledge_claim_ids"])
+            compared = bool(row.get("knowledge_version_id")) and any(
+                finding.get("knowledge_claim_id") in expected for finding in row["findings"]
+            )
+        return ("needs_refresh" if stale else "current") if compared else "not_compared"
+
+    @staticmethod
     def review_summary(story,row,knowledge,explicit=None):
         snapshot={key:story.get(key) for key in ('story_id','title','description','acceptance_criteria','out_of_scope')}
         stale=bool(row and ProductKnowledge.analysis_stale(row,snapshot,knowledge))
@@ -541,7 +568,7 @@ class ProductKnowledge:
         resolved={r['finding_id'] for r in (row or {}).get('resolutions',[])}
         unresolved=[f for f in (row or {}).get('findings',[]) if f['finding_id'] not in resolved] if not stale else []
         return {'state':'not_analyzed' if not row else 'stale' if stale else 'reviewed' if row['status']=='reviewed' else 'needs_review',
-            'story_approval':approval,'comparison_state':('needs_refresh' if stale else 'current') if row and row.get('analysis_mode','knowledge_aware')=='knowledge_aware' else 'not_compared',
+            'story_approval':approval,'comparison_state':ProductKnowledge.comparison_state(row, knowledge, stale),
             'unresolved_finding_count':len(unresolved),'unresolved_blocker_count':sum(f['severity']=='blocker' for f in unresolved),
             'analysis_id':row['analysis_id'] if row else None,'finding_count':len(row['findings']) if row else 0,
             'blocker_count':sum(f['severity']=='blocker' for f in row['findings']) if row else 0}

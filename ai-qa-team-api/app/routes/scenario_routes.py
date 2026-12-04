@@ -92,6 +92,8 @@ def _build_scenario_response(doc: dict) -> ScenarioResponse:
         complexity=doc.get("complexity", ""),
         created_by=doc.get("created_by", ""),
         created_at=doc.get("created_at", ""),
+        approved_by=doc.get("approved_by") if doc.get("approved") else None,
+        rejected_by=doc.get("rejected_by") if doc.get("status") == "rejected" and not doc.get("approved") else None,
         generated_by_agent=str(doc.get("generated_by_agent")) if doc.get("generated_by_agent") else None,
         # If your ScenarioResponse has this field it will be filled, otherwise ignored.
         approved=doc.get("approved", False),
@@ -290,6 +292,19 @@ async def update_scenario(
 
     if any(field in update_data for field in ("title", "description", "steps", "purpose", "role", "coverage_type", "expected_outcome", "preconditions", "acceptance_criteria_refs", "rule_references")):
         update_data["approved"] = False
+        if existing.get("status") == "rejected" and "status" not in update_data:
+            update_data["status"] = "pending"
+
+    if update_data.get("status") == "rejected":
+        update_data.update(approved=False, approved_by=None, rejected_by=email)
+    elif update_data["approved"] and not existing.get("approved"):
+        update_data.update(approved_by=email, rejected_by=None)
+        if existing.get("status") == "rejected" and "status" not in update_data:
+            update_data["status"] = "pending"
+    elif not update_data["approved"]:
+        update_data["approved_by"] = None
+    if "status" in update_data and update_data["status"] != "rejected":
+        update_data["rejected_by"] = None
 
     # Normalize steps if updated
     if "steps" in update_data and update_data["steps"] is not None:
@@ -649,12 +664,18 @@ async def approve_scenario(
             raise HTTPException(422, "Complete the scenario intent and expected outcome before approval.") from None
         story = context.get("requirements_story") or await KnowledgeTestDesign(db).knowledge.story(scenario["project_id"], scenario["story_id"])
         KnowledgeTestDesign.references(intent, story, context["knowledge"])
+    scope = {"scenario_id": scenario_id, "project_id": scenario["project_id"], "created_by": user_email}
+    decision = {"approved": True, "approved_by": user_email, "rejected_by": None}
+    if scenario.get("status") == "rejected":
+        decision["status"] = "pending"
     await db["scenarios"].update_one(
-        {"scenario_id": scenario_id, "project_id": scenario["project_id"]},
-        {"$set": {"approved": True}}
+        {**scope, "approved": {"$ne": True}},
+        {"$set": decision},
     )
 
-    updated = await db["scenarios"].find_one({"scenario_id": scenario_id})
+    updated = await db["scenarios"].find_one(scope)
+    if not updated:
+        raise HTTPException(404, "Scenario not found.")
     return _build_scenario_response(updated)
 
 
@@ -675,10 +696,14 @@ async def unapprove_scenario(
     if not scenario:
         raise HTTPException(404, "Scenario not found.")
 
+    await require_project_member(scenario["project_id"], current_user)
+    scope = {"scenario_id": scenario_id, "project_id": scenario["project_id"], "created_by": user_email}
     await db["scenarios"].update_one(
-        {"scenario_id": scenario_id},
-        {"$set": {"approved": False}}
+        scope,
+        {"$set": {"approved": False, "approved_by": None}},
     )
 
-    updated = await db["scenarios"].find_one({"scenario_id": scenario_id})
+    updated = await db["scenarios"].find_one(scope)
+    if not updated:
+        raise HTTPException(404, "Scenario not found.")
     return _build_scenario_response(updated)
