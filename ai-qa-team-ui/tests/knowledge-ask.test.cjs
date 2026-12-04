@@ -1,8 +1,67 @@
 // Actual Edge UI; intercepted auth/API, no live account, MongoDB or model traffic.
 const {test,before,after}=require('node:test');const assert=require('node:assert/strict');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
+const {mkdirSync}=require('node:fs');
+const {join}=require('node:path');
 const {fixture,teach,confirmAll,saveApprove,base}=require('./qa-agent-fixture.cjs');let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});after(async()=>browser?.close());
+
+test('AI progress stays visible in light and dark themes and honors reduced motion',async t=>{
+ const {page,context}=await fixture(browser,t,{ask:true});
+ let release;
+ const pending=new Promise(resolve=>{release=resolve;});
+ t.after(release);
+ await context.route('**/knowledge/ask',async route=>{
+  if(route.request().method()==='POST')await pending;
+  return route.fallback();
+ });
+ await page.emulateMedia({colorScheme:'light',reducedMotion:'no-preference'});
+ await page.goto(base+'/projects/P1/knowledge');
+ await page.getByRole('tab',{name:'Ask',exact:true}).click();
+ await page.getByLabel('Your question',{exact:true}).fill('Who can create a tour?');
+ await page.getByRole('button',{name:'Ask',exact:true}).click();
+ const progress=page.getByRole('progressbar',{name:'AI request progress'});
+ await progress.waitFor();
+ const readStyles=()=>progress.evaluate(track=>{
+  const contrast=(a,b)=>{
+   const luminance=color=>color.match(/\d+(?:\.\d+)?/g).slice(0,3).map(Number).map(value=>{
+    const scaled=value/255;
+    return scaled<=0.04045?scaled/12.92:((scaled+0.055)/1.055)**2.4;
+   }).reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index],0);
+   const values=[luminance(a),luminance(b)].sort((first,second)=>second-first);
+   return (values[0]+0.05)/(values[1]+0.05);
+  };
+  const panel=track.parentElement;
+  const panelStyle=getComputedStyle(panel);
+  const trackStyle=getComputedStyle(track);
+  const fill=getComputedStyle(track,'::after');
+  const bounds=panel.getBoundingClientRect();
+  return {surface:panelStyle.backgroundColor,labelContrast:contrast(panelStyle.color,panelStyle.backgroundColor),
+   trackContrast:contrast(fill.backgroundColor,trackStyle.backgroundColor),trackHeight:parseFloat(trackStyle.height),
+   animation:fill.animationName,visible:bounds.left>=0&&bounds.right<=innerWidth,backdrop:getComputedStyle(panel.previousElementSibling).backgroundColor};
+ });
+ async function capture(name){
+  const directory=process.env.AI_PROGRESS_EVIDENCE;
+  if(directory){mkdirSync(directory,{recursive:true});await page.screenshot({path:join(directory,name)});}
+ }
+ const light=await readStyles();
+ assert.equal(light.surface,'rgb(255, 255, 255)');
+ assert.ok(light.labelContrast>4.5&&light.trackContrast>3&&light.trackHeight>=9);
+ assert.notEqual(light.animation,'none');
+ assert.notEqual(light.backdrop,'rgba(0, 0, 0, 0)');
+ assert.equal(await progress.getAttribute('aria-valuenow'),null);
+ await capture('ai-progress-light.png');
+ await page.setViewportSize({width:390,height:844});
+ await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});
+ await page.waitForFunction(()=>document.documentElement.dataset.workspaceTheme==='dark');
+ const dark=await readStyles();
+ assert.equal(dark.surface,'rgb(28, 32, 42)');
+ assert.ok(dark.labelContrast>4.5&&dark.trackContrast>3&&dark.visible);
+ assert.equal(dark.animation,'none');
+ await capture('ai-progress-dark-mobile.png');
+ release();
+ await progress.waitFor({state:'hidden'});
+});
 
 test('leaving Ask clears its result and question without repeating the request',async t=>{
  const {page,calls}=await fixture(browser,t,{ask:true});await page.goto(base+'/projects/P1/knowledge');
