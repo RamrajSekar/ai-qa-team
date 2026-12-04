@@ -1,5 +1,6 @@
 "use client";
 import {useRef,useState} from "react";
+import { IconAction } from "@/components/ui/icon-action";
 import {knowledgeRequest} from "./knowledgeApi";
 
 interface Answer {
@@ -25,8 +26,32 @@ export default function AskKnowledge({base,onInspect,onCorrect}:{base:string;onI
     <label className="block">Your question<textarea className="border rounded w-full" rows={3} maxLength={2000} disabled={busy} value={question} onChange={event=>{setQuestion(event.target.value);request.current=null;setError("");}} /></label>
     <button className="workspace-button workspace-primary" disabled={busy||question.trim().length<3||!!error} onClick={()=>void submit()}>{busy?"Checking approved knowledge…":"Ask"}</button>
     {error&&<div role="alert"><p>{error}</p><p>Not retried automatically. Questions and answers are unsaved; resubmitting may use another request.</p><button className="workspace-button" disabled={busy} onClick={()=>void submit(true)}>Submit new request explicitly</button></div>}
-    {answer&&<section aria-label="Knowledge answer" className="space-y-3"><strong>{answer.status==="supported"?"Answer from approved knowledge":answer.status==="conflicting"?"Conflicting knowledge — review needed":"Not covered"}</strong><p className="whitespace-pre-wrap">{answer.answer}</p>
-      {answer.citations.map((item,index)=><article className="border rounded p-3 space-y-2" key={`${item.claim_id}-${index}`}><p>{item.quote}</p><p>Information type: {item.information_type}</p><details><summary>Source excerpt</summary><blockquote>{item.source_quote}</blockquote>{item.segment_index!==null&&<p>Transcript segment {item.segment_index+1}</p>}</details><div className="workspace-actions"><button className="workspace-button" onClick={()=>onInspect(item.source_id)}>Review source</button><button className="workspace-button" onClick={()=>onCorrect(item.claim_id)}>Propose correction</button></div></article>)}
+    {answer && <section aria-label="Knowledge answer" className="space-y-3 border-t pt-4">
+      <h3 className="font-semibold">{answer.status === "supported" ? "Answer from approved knowledge" : answer.status === "conflicting" ? "Conflicting knowledge" : "Not covered"}</h3>
+      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{answer.answer}</p>
+      {answer.citations.length > 0 && <details className="mt-3 space-y-3">
+        <summary>Sources ({answer.citations.length})</summary>
+        <div className="design-table workspace-table-scroll" role="region" aria-label="Answer sources" tabIndex={0}>
+          <table aria-label="Answer citations">
+            <thead><tr><th scope="col">Evidence</th><th scope="col">Information type</th><th scope="col">Actions</th></tr></thead>
+            <tbody>{answer.citations.map((item, index) => <tr key={`${item.claim_id}-${index}`}>
+              <td className="min-w-52 space-y-2 [overflow-wrap:anywhere]">
+                <p>{item.quote}</p>
+                {(item.source_quote !== item.quote || item.segment_index !== null) && <details>
+                  <summary>Source excerpt</summary>
+                  {item.source_quote !== item.quote && <blockquote>{item.source_quote}</blockquote>}
+                  {item.segment_index !== null && <p>Transcript segment {item.segment_index + 1}</p>}
+                </details>}
+              </td>
+              <td className="capitalize">{item.information_type}</td>
+              <td><div className="flex w-max items-center gap-2">
+                <IconAction action="view" label="Review source" onClick={() => onInspect(item.source_id)} />
+                <IconAction action="edit" label="Propose correction" onClick={() => onCorrect(item.claim_id)} />
+              </div></td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </details>}
     </section>}
   </section>;
 }

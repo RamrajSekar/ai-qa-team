@@ -78,7 +78,7 @@ test('approved story uses direct Add or Update knowledge without the old decisio
  await page.getByRole('button',{name:'Add knowledge',exact:true}).waitFor();
  await context.route(url=>url.pathname.endsWith('/stories/ST1/knowledge-proposals'),route=>route.fulfill({
   headers:{'access-control-allow-origin':base,'access-control-allow-credentials':'true'},
-  json:{version_id:'b'.repeat(32),pending_review_id:null,rules:[{claim_id:'K1',statement:'Signup is visible.'}]},
+  json:{version_id:'b'.repeat(32),pending_review_id:null,rules:[{claim_id:'K1',statement:'Signup is visible.',story_changed:true}]},
  }));
  await page.reload();
  await page.getByRole('button',{name:'Update knowledge',exact:true}).waitFor();

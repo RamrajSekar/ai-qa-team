@@ -58,6 +58,10 @@ test('Ask returns cited current knowledge and proposes a reviewed correction',as
  await page.getByLabel('Your question',{exact:true}).fill('Which rule applies?');
  await page.getByRole('button',{name:'Ask',exact:true}).click();await page.getByRole('region',{name:'Knowledge answer'}).waitFor();
  await page.getByText('Rule one applies.',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('table',{name:'Answer citations'}).isVisible(),false);
+ await page.getByText('Sources (1)',{exact:true}).click();
+ await page.getByRole('table',{name:'Answer citations'}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Review source',exact:true}).innerText(),'');
  await page.getByRole('button',{name:'Review source',exact:true}).click();await page.getByRole('dialog',{name:'Source evidence'}).waitFor();
  await page.getByRole('button',{name:'Close evidence',exact:true}).click();
  await page.getByRole('button',{name:'Propose correction',exact:true}).click();await page.getByRole('heading',{name:'Review correction'}).waitFor();

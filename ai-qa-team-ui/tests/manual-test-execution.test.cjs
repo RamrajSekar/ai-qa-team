@@ -11,7 +11,7 @@ async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="fa
  const results=failedExecution?[{run_id:'f'.repeat(32),execution_id:'e'.repeat(32),testcase_id:'TC1',verdict:resultVerdict,actual_result:'Confirmation absent',mode:'manual',lifecycle:'completed',recorded_at:'2026-11-13',specification:{version_id:'a'.repeat(32),case:approved('TC1').case}}]:[];const calls=[];const bugs=[];
  const bugDraft={title:'Failure: Save a draft',summary:'Reported confirmation absent',steps:['Click Save'],expected_result:'Draft saved',actual_result:'Confirmation absent',context:'Release 2',missing_information:['Severity not supplied']};
  await context.route('http://feature-api.test/**',async route=>{
-  const req=route.request(),url=new URL(req.url()),path=url.pathname;calls.push({path,method:req.method(),body:req.postData()?req.postDataJSON():null});
+  const req=route.request(),url=new URL(req.url()),path=url.pathname;calls.push({path,method:req.method(),body:req.postData() && !path.includes('/snapshots')?req.postDataJSON():null});
   const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,PATCH,DELETE,OPTIONS'};
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});let json=[];
   if(path==='/features')json={manual_test_results:true,automation_execution_ui:automation,test_generation:true,scenario_generation:true,story_management:true,reusable_workflows:true,test_execution_ui:automation,approved_visual_run_admission:automation,visual_runner_lab:true};
@@ -48,6 +48,7 @@ test('select approved cases, create Release/Cycle execution, record and retain s
 });
 test('Test Cases removes standalone result entry and retains execution creation',async t=>{
  const{page,calls}=await fixture(t);await page.goto(base+'/projects/P1/testcases');await page.getByRole('button',{name:'Review test case'}).first().waitFor();
+ assert.deepEqual((await page.getByRole('columnheader').allTextContents()).slice(-2),['History','Actions']);
  assert.equal(await page.getByRole('button',{name:'Record manual result'}).count(),0);
  assert.equal(await page.getByText('Visual execution specification',{exact:true}).count(),0);
  assert.equal(calls.filter(call=>call.method==='POST').length,0);
@@ -83,4 +84,63 @@ test('automation specifications live in explicitly opened execution setup only',
  await page.getByText('Automation setup',{exact:true}).click();await page.getByLabel('Test case for automation specification',{exact:true}).waitFor();
  await page.getByText('Visual execution specification',{exact:true}).waitFor();
  assert.equal(calls.filter(call=>call.method==='POST').length,0);
+});
+
+test('execution and saved result share the snapshot dialog with independent evidence scopes',async t=>{
+ const {page}=await fixture(t,{failedExecution:true});
+ const clock='2026-11-13';
+ const runId='f'.repeat(32);
+ const snapshotId='c'.repeat(64);
+ const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ZsAAAAASUVORK5CYII=';
+ const metadata={snapshot_id:snapshotId,media_type:'image/png',width:1,height:1,size_bytes:68};
+ const uploads=new Map();
+ const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,OPTIONS'};
+ await page.context().route(url=>url.hostname==='feature-api.test'&&url.pathname.includes('/snapshots'),async route=>{
+  const request=route.request();const scope=new URL(request.url()).searchParams.get('run_id')||'';
+  if(request.method()==='OPTIONS')return route.fulfill({headers,status:204});
+  if(request.method()==='POST'){
+   assert.equal(request.headers()['content-type'],'image/png');
+   assert.deepEqual(request.postDataBuffer(),Buffer.from(png,'base64'));
+   uploads.set(scope,metadata);
+   return route.fulfill({headers,status:201,json:metadata});
+  }
+  if(new URL(request.url()).pathname.endsWith(snapshotId))return route.fulfill({headers,json:{media_type:'image/png',base64:png}});
+  return route.fulfill({headers,json:{snapshots:uploads.has(scope)?[metadata]:[],max_images:3,max_bytes:2097152}});
+ });
+ await page.goto(base+'/projects/P1/test-execution?execution='+'e'.repeat(32));
+ await page.getByRole('columnheader',{name:'Result recorded'}).waitFor();
+ assert.equal(await page.getByRole('region',{name:'Execution cases'}).locator('time').getAttribute('datetime'),clock);
+ const snapshots=page.getByRole('dialog',{name:'Execution snapshots'});
+ async function attach(){
+  await snapshots.getByRole('button',{name:'Upload snapshot'}).waitFor();
+  await snapshots.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+  await snapshots.getByText('Snapshot attached.').waitFor();
+ }
+ await page.getByRole('button',{name:'Attach snapshots'}).click();
+ assert.equal(await snapshots.getByLabel('Attach to').inputValue(),'');
+ await attach();
+ await snapshots.getByRole('button',{name:'View snapshot 1'}).click();
+ await snapshots.getByRole('img',{name:'Test evidence snapshot 1'}).waitFor();
+ await snapshots.getByRole('button',{name:'Close',exact:true}).click();
+ await page.getByRole('button',{name:'View result'}).click();
+ const result=page.getByRole('dialog',{name:/Manual results/});
+ await result.getByRole('button',{name:'Attach snapshots'}).click();
+ assert.equal(await snapshots.getByLabel('Attach to').inputValue(),runId);
+ await snapshots.getByText(/0 of 3 attached/).waitFor();
+ await attach();
+ assert.deepEqual([...uploads.keys()],['',runId]);
+});
+
+test('latest execution details appear in History next to Actions',async t=>{
+ const {page,results}=await fixture(t,{failedExecution:true});
+ results[0].executor_display_name='Fixture Tester';
+ results[0].recorded_at='2026-11-13T12:00:00Z';
+ await page.goto(base+'/projects/P1/testcases');
+ const row=page.getByRole('row').filter({has:page.getByRole('button',{name:'Save a draft',exact:true})});
+ const history=row.getByRole('cell').nth(4);
+ await history.getByText('Latest manual execution',{exact:true}).waitFor();
+ await history.getByText('Executed by Fixture Tester',{exact:true}).waitFor();
+ assert.equal(await history.getByText('failed',{exact:true}).count(),1);
+ assert.equal(await history.locator('time').getAttribute('datetime'),'2026-11-13T12:00:00.000Z');
+ assert.match(await history.getByRole('link',{name:'Execution for TC1'}).getAttribute('href'),/execution=e{32}$/);
 });

@@ -15,6 +15,7 @@ from app.services.test_generator import generate_playwright_test
 from app.config import settings
 from app.services.step_mapper import StepMapper
 from app.services.knowledge_test_design import KnowledgeTestDesign
+from app.services.test_design_review import TestDesignReview
 from app.services.ai.ai_usage_policy import AIUsageError
 from app.services.ai.base_provider import LLMProviderError
 from app.services.ai.ai_configuration_service import public_error
@@ -354,7 +355,11 @@ async def project_testcases(
 ):
     await require_project_member(project_id, current_user)
     cursor = db["testcases"].find({"project_id": project_id}, {"_id": 0}).sort("testcase_id", 1).skip(skip).limit(limit)
-    return [TestCaseResponse(**doc) async for doc in cursor]
+    documents = [doc async for doc in cursor]
+    approvals = await TestDesignReview(db).saved_approval_summaries(
+        project_id, [doc["testcase_id"] for doc in documents if doc.get("testcase_id")],
+    )
+    return [TestCaseResponse(**{**doc, **approvals.get(doc.get("testcase_id"), {})}) for doc in documents]
 
 
 class CatalogTestCaseEdit(BaseModel):

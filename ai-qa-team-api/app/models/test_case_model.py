@@ -115,8 +115,11 @@ class TestCaseResponse(BaseModel):
     status: str
     code: str
 
-    created_by: Optional[str]
-    created_at: Optional[str]
+    created_by: Optional[str] = None
+    created_at: Optional[str] = None
+    approved_version_id: Optional[str] = None
+    approved_by_display_name: Optional[str] = None
+    rejected_by: Optional[str] = None
     updated_by: Optional[str] = None
     updated_at: Optional[str] = None
 

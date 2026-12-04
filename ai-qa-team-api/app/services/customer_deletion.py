@@ -19,6 +19,7 @@ PROJECT_DATA = {
         "ai_configurations", "approved_staging_bindings", "approved_visual_tests", "discovered_tests",
         "encrypted_secrets", "environments", "jira_connections", "jira_import_previews", "jira_oauth_flows",
         "jira_oauth_grants", "knowledge_ask_requests", "knowledge_training_reviews", "manual_test_executions",
+        "manual_test_snapshots",
         "product_knowledge_sources", "project_memberships", "recordings", "repositories", "requirement_contexts",
         "scenarios", "stories", "story_analyses", "test_attempt_bugs", "test_bug_proposals",
         "test_design_documents", "test_results", "testcases", "visual_test_spec_versions", "visual_workflow_versions",

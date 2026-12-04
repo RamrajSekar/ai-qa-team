@@ -68,12 +68,13 @@ class StoryKnowledgeProposals:
                 raise HTTPException(409, "The approved story changed. Create a knowledge proposal from the current approved story.")
 
     async def options(self, project, story):
-        await self.approved_source(project, story)
+        current_story, _, _, _ = await self.approved_source(project, story)
+        current_digest = digest(current_story)
         active = await self.knowledge.active(project)
         claims = (active or {}).get("claims", [])
         source_ids = list({c["source_id"] for c in claims})
         sources = await self.db["product_knowledge_sources"].find({"project_id": project, "source_id": {"$in": source_ids}}).to_list(100) if source_ids else []
-        linked = {s["source_id"] for s in sources if s.get("origin", {}).get("story_id") == story}
+        linked = {s["source_id"]: s["origin"] for s in sources if s.get("origin", {}).get("story_id") == story}
         pending = await self.training.rows.find({"project_id": project, "source_origin.story_id": story,
             "state": {"$ne": "rejected"}}).sort("created_at", -1).to_list(51)
         if len(pending) > 50:
@@ -85,7 +86,10 @@ class StoryKnowledgeProposals:
                 review_id = row["review_id"]
                 break
         return {"version_id": (active or {}).get("version_id"), "rules": [
-            {"claim_id": c["claim_id"], "statement": c["statement"]} for c in claims if c["source_id"] in linked],
+            {"claim_id": c["claim_id"], "statement": c["statement"],
+             "story_changed": bool(linked[c["source_id"]].get("story_digest"))
+             and linked[c["source_id"]]["story_digest"] != current_digest}
+            for c in claims if c["source_id"] in linked],
             "pending_review_id": review_id}
 
     @staticmethod

@@ -80,6 +80,7 @@ class StoryFinding(Contract):
 class StoryAnalysisResult(Contract):
     summary: str = Field(min_length=1, max_length=2000)
     findings: list[StoryFinding] = Field(max_length=40)
+    compared_knowledge_claim_ids: list[Identifier] = Field(default_factory=list, max_length=100)
 
 
 class FindingResolution(Contract):

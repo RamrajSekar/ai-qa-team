@@ -161,10 +161,12 @@ class StoryProposalTests(unittest.IsolatedAsyncioTestCase):
         options=await self.proposals.options('P1','ST1')
         self.assertIsNone(options['pending_review_id'])
         self.assertEqual([r['claim_id'] for r in options['rules']],[row['proposals'][0]['claim']['claim_id']])
+        self.assertFalse(options['rules'][0]['story_changed'])
         self.assertNotIn('K1',[r['claim_id'] for r in options['rules']])
         from app.services.approved_visual_run import digest
         self.db['stories'].docs[0]['acceptance_criteria'] = 'Show the revised saved message.'
         self.db['story_analyses'].docs[-1]['story_digest'] = digest(await self.service.story('P1','ST1'))
+        self.assertTrue((await self.proposals.options('P1','ST1'))['rules'][0]['story_changed'])
         with self.assertRaises(HTTPException) as duplicate:
             await self.start()
         self.assertEqual(duplicate.exception.status_code, 409)

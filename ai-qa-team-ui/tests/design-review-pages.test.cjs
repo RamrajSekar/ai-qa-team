@@ -13,7 +13,9 @@ async function fixture(t,{execution=false,manual=false,fullCatalog=false}={}){
  const project={project_id:'P1',name:'Design workspace',current_user_role:'ADMIN'};
  const scenarios=[{scenario_id:'SC1',story_id:'ST1',project_id:'P1',title:'Save a valid order',approved:true,design_basis:'approved_story_only',target_release:'Story requirements',steps:[],created_by:'fixture@example.test'},{scenario_id:'SC2',story_id:'ST1',project_id:'P1',title:'Reject empty order',approved:false,steps:[]}];
  if(fullCatalog){scenarios[0].approved=false;scenarios[1].created_by='fixture@example.test';for(let i=3;i<=51;i++)scenarios.push({...scenarios[0],scenario_id:'SC'+i,title:'Coverage '+i});}
- const cases=[{testcase_id:'TC1',scenario_id:'SC1',project_id:'P1',title:'Save order with required data',status:'draft',preconditions:['Customer is active'],steps:[{action:'Click Save order',expected:'Order saved'}],created_by:'fixture@example.test'}];
+ const cases=[{testcase_id:'TC1',scenario_id:'SC1',project_id:'P1',title:'Save order with required data',status:'draft',preconditions:['Customer is active'],steps:[{action:'Click Save order',expected:'Order saved'}],created_by:'fixture@example.test',created_at:'2026-11-12T12:00:00Z',approved_version_id:'b'.repeat(32),approved_by_display_name:'QA Reviewer'}];
+ scenarios[0].created_at='2026-11-11T12:00:00Z';scenarios[0].approved_by='reviewer@example.test';
+ scenarios[1].status='rejected';scenarios[1].rejected_by='second@example.test';
  const calls=[];let historyFails=false;
  await context.route('http://feature-api.test/**',async route=>{
   const request=route.request(),url=new URL(request.url());calls.push({path:url.pathname,method:request.method()});
@@ -58,6 +60,13 @@ test('scenario review separates approval and coverage with page-local filters',a
  await page.getByRole('columnheader',{name:'Status',exact:true}).waitFor();
  const row=page.getByRole('row').filter({has:page.getByRole('button',{name:'Save a valid order',exact:true})});
  assert.equal((await row.getByRole('cell').nth(2).innerText()).trim(),'Approved');
+ assert.deepEqual(await page.getByRole('columnheader').allTextContents(),['Scenario','Source','Status','History','Actions']);
+ const history=row.getByRole('cell').nth(3);
+ assert.equal(await history.locator('time').getAttribute('datetime'),'2026-11-11T12:00:00.000Z');
+ assert.match(await history.innerText(),/Created by fixture@example.test/);
+ assert.match(await history.innerText(),/Approved by reviewer@example.test/);
+ await page.getByText('second@example.test',{exact:true}).waitFor();
+ await page.getByText('Rejected by',{exact:true}).waitFor();
  assert.equal(await page.getByText('Provisional · story-only',{exact:true}).count(),0);
  await row.getByRole('button',{name:'Review scenario',exact:true}).click();
  await page.getByText('Requirements used',{exact:true}).click();
@@ -68,6 +77,8 @@ test('scenario review separates approval and coverage with page-local filters',a
 });
 test('test cases retain expected results and hide execution entry when disabled',async t=>{
  const{page}=await fixture(t);await page.goto(base+'/projects/P1/testcases');await page.getByRole('button',{name:'Save order with required data',exact:true}).waitFor();
+ assert.deepEqual((await page.getByRole('columnheader').allTextContents()).slice(-2),['History','Actions']);
+ await page.getByText('QA Reviewer',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Review test case',exact:true}).click();await page.getByText('Expected result — Order saved',{exact:true}).waitFor();assert.equal(await page.getByRole('link',{name:'Review execution setup'}).count(),0);await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
  const source=page.getByRole('link',{name:'SC1',exact:true});assert.ok((await source.getAttribute('href')).endsWith('/scenarios?review=SC1'));assert.equal(await source.textContent(),'SC1');await page.getByRole('button',{name:'Add or generate test case'}).click();await page.getByLabel('Approved source scenario').selectOption('SC1');assert.equal(await page.getByRole('option',{name:/SC2/}).count(),0);await capture(page,'testcases');await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await capture(page,'testcases-mobile');
 });
