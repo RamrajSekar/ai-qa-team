@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
 
 from app.models.prompt_registry_model import PromptDraftCreate, PromptDraftUpdate
@@ -9,6 +9,7 @@ from app.config import settings
 from app.services.customer_deletion import erase_customer, review_customer_deletion
 from app.services.customer_deletion_fence import maintenance_status
 from app.services.platform_customers import list_customers, set_customer_access
+from app.services.platform_managed_ai import recent_managed_ai_runs
 from app.services.platform_revenue import RevenueMode, revenue_summary
 from app.services.prompt_registry_service import activate_version, create_draft, get_prompt_definition, list_prompts, list_versions, update_draft
 from app.utils.safe_validation_route import SafeValidationRoute
@@ -50,6 +51,16 @@ async def get_customers(
     if settings.features.platform_customer_deletion and current_user.get("platform_role") == "OWNER":
         page["deletion_ready"] = (await maintenance_status(db))["mode"] == "paused"
     return page
+
+
+@router.get("/customers/{account_id}/managed-ai")
+async def get_customer_managed_ai(
+    response: Response,
+    account_id: str = Path(pattern=r"^ACC_[0-9a-f]{32}$"),
+    current_user=Depends(require_platform_owner),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await recent_managed_ai_runs(db, account_id)
 
 
 @router.patch("/customers/{account_id}/access/{action}")

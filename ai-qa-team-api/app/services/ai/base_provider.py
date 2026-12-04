@@ -18,6 +18,8 @@ class LLMRequest:
     # Server-only per-request override; None preserves existing provider behavior.
     max_retries: int | None = None
     spend_reservation_id: str | None = None  # Server-owned admission, never public input.
+    story_id: str | None = None
+    scenario_id: str | None = None
 
 
 @dataclass(frozen=True)

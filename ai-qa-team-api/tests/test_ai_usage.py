@@ -125,12 +125,17 @@ class AIUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((gateway.requests[0].max_tokens, gateway.requests[0].model), (25, "gpt-test"))
 
     async def test_managed_and_byok_are_server_resolved_and_metered(self):
-        await self.service(Gateway(mode="MANAGED")).execute(AIOperation.BUG_INTERPRETER, "PRJ1", self.owner, LLMRequest(prompt="one"))
+        await self.service(Gateway(mode="MANAGED")).execute(AIOperation.TEST_DESIGN, "PRJ1", self.owner,
+            LLMRequest(prompt="one", story_id="S001", scenario_id="SC001"))
         managed = self.db["ai_usage_records"].documents[-1]
         self.assertEqual((managed["ai_mode"], managed["credits_consumed"], managed["managed_cost_eligible"]), ("MANAGED", 1, True))
-        await self.service(Gateway(mode="BYOK")).execute(AIOperation.BUG_INTERPRETER, "PRJ1", self.owner, LLMRequest(prompt="two"))
+        self.assertEqual((managed["story_id"], managed["scenario_id"]), ("S001", "SC001"))
+        await self.service(Gateway(mode="BYOK")).execute(AIOperation.TEST_DESIGN, "PRJ1", self.owner,
+            LLMRequest(prompt="two", story_id="S001", scenario_id="SC001"))
         byok = self.db["ai_usage_records"].documents[-1]
         self.assertEqual((byok["ai_mode"], byok["credits_consumed"], byok["managed_cost_eligible"], byok["estimated_managed_cost"]), ("BYOK", 1, False, None))
+        self.assertNotIn("story_id", byok)
+        self.assertNotIn("scenario_id", byok)
 
     async def test_knowledge_ask_uses_managed_and_byok_request_controls(self):
         for mode in ("MANAGED","BYOK"):

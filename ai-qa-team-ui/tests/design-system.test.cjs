@@ -61,6 +61,12 @@ async function fixture(t, { step, owner = true, authenticated = true } = {}) {
         next_cursor: 'ACC_1',
       };
     }
+    if (url.pathname === '/platform-admin/customers/ACC_1/managed-ai') json = { items: [{
+      usage_id: 'AIU-synthetic', project_id: 'P1', operation_type: 'TEST_DESIGN', model: 'gpt-6-luna',
+      story_id: 'ST1', scenario_id: 'SC1', started_at: '2026-12-03T05:07:29Z', status: 'SUCCEEDED',
+      input_tokens: 882, output_tokens: 433, total_tokens: 1315,
+      reservation: { state: 'SETTLED', reserved_micro_usd: 214500, actual_micro_usd: 305 },
+    }] };
     if (url.pathname === '/platform-admin/prompts/LEGACY_STORY_SCENARIOS') json = definition;
     if (url.pathname === '/platform-admin/prompts/LEGACY_STORY_SCENARIOS/versions') {
       if (req.method() === 'POST') { json = { version: 1, status: 'DRAFT', system_prompt: definition.active.system_prompt, created_by: user.email, created_at: '2026-11-12' }; versions.push(json); }
@@ -132,6 +138,28 @@ test('platform customer dashboard displays account metrics and pages without gra
   await page.getByRole('button', { name: 'Previous', exact: true }).click();
   await first.waitFor();
   assert.ok(calls.filter(([, route]) => route === '/platform-admin/customers').every(([method]) => method === 'GET'));
+});
+
+test('owner opens an account-scoped Managed AI usage popup', async t => {
+  const { page, calls } = await fixture(t);
+  await page.goto(base + '/platform-admin');
+  const row = page.getByRole('row').filter({ hasText: 'Customer One' });
+  const trigger = row.getByRole('button', { name: 'View AI usage' });
+  await trigger.waitFor();
+  const requests = () => calls.filter(([, route]) => route.endsWith('/managed-ai'));
+  assert.deepEqual(requests(), []);
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Customer One · Managed AI usage' });
+  for (const value of ['Test case generation', 'Story ST1', 'Scenario SC1', 'gpt-6-luna', '1,315 total', 'Settled', '$0.000305 actual cost']) {
+    await dialog.getByText(value, { exact: true }).waitFor();
+  }
+  assert.ok(requests().length > 0);
+  assert.ok(requests().every(([method, route]) => method === 'GET' && route === '/platform-admin/customers/ACC_1/managed-ai'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fits(page);
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'View AI usage');
 });
 
 test('account members cannot load the platform customer directory', async t => {
