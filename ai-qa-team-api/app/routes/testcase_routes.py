@@ -207,7 +207,7 @@ async def generate_testcases(
                     title=doc["title"],
                     description=doc.get("description"),
                     **{key: doc[key] for key in ("spec_kind", "purpose", "role", "preconditions", "public_data", "assertions", "cleanup",
-                                               "acceptance_criteria_refs", "rule_references", "knowledge_version_id", "story_analysis_id", "requirements_context_id", "requirements_context_digest", "design_basis", "target_release", "criteria_basis", "requirements_review_required", "requirements_review_release") if key in doc},
+                                               "acceptance_criteria_refs", "rule_references", "knowledge_version_id", "story_analysis_id", "requirements_context_id", "requirements_context_digest", "design_basis", "target_release", "criteria_basis", "requirements_review_required", "requirements_review_release", "business_flow_check") if key in doc},
                     complexity=doc.get("complexity"),
                     steps=[TestStep(**s) for s in doc.get("steps", [])],
                     status=doc["status"],
@@ -258,6 +258,7 @@ async def update_testcase(
         "natural_steps": payload.natural_steps or existing.get("natural_steps", []),
         "data_set_id": payload.data_set_id,
         "data_overrides": payload.data_overrides,
+        "business_flow_check": None,
         "updated_by": user_email,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -388,6 +389,7 @@ async def edit_catalog_testcase(testcase_id: str, payload: CatalogTestCaseEdit,
                            "action": step.description or step.action, "expected": step.expected}
                           for index, step in enumerate(payload.steps)],
         "updated_by": current_user["email"], "updated_at": datetime.now(timezone.utc).isoformat(),
+        "business_flow_check": None,
     }
     if payload.preconditions is not None:
         changes["preconditions"] = [line.strip() for line in payload.preconditions if line.strip()]

@@ -142,12 +142,19 @@ test('latest execution details appear in History next to Actions',async t=>{
  const link=execution.getByRole('link',{name:'Execution for TC1'});
  await link.waitFor();
  const status=execution.getByText('Failed',{exact:true});
- const timestamp=execution.locator('time');
+ const dateRow=history.locator('dl > div').filter({has:page.getByText('Last Execution Date:',{exact:true})});
+ const timestamp=dateRow.locator('time');
  assert.equal(await status.count(),1);
  assert.equal(await execution.locator('.design-badge').count(),0);
  assert.equal(await timestamp.getAttribute('datetime'),'2026-11-13T12:00:00.000Z');
  assert.match(await link.getAttribute('href'),/execution=e{32}$/);
  const [linkBox,statusBox,timeBox]=await Promise.all([link.boundingBox(),status.boundingBox(),timestamp.boundingBox()]);
- assert.ok(linkBox.x<statusBox.x&&statusBox.x<timeBox.x);
- assert.ok(Math.abs(linkBox.y-statusBox.y)<2&&Math.abs(statusBox.y-timeBox.y)<2);
+ assert.ok(linkBox.x<statusBox.x&&Math.abs(linkBox.y-statusBox.y)<2);
+ assert.ok(timeBox.y>statusBox.y);
+ assert.equal(await execution.locator('time').count(),0);
+ const gaps=await history.locator('dl > div').evaluateAll(rows=>rows.map(row=>{
+  const label=row.querySelector('dt').getBoundingClientRect(),value=row.querySelector('dd').getBoundingClientRect();
+  return value.left-label.right;
+ }));
+ assert.ok(gaps.every(gap=>gap>=0&&gap<8),`Unexpected History gaps: ${gaps}`);
 });

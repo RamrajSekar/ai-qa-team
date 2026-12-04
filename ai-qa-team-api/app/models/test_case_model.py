@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field
 from typing import List, Optional, Literal, Dict, Any
+from app.models.test_design import BusinessFlowCheck
 
 
 class TestStep(BaseModel):
@@ -94,6 +95,7 @@ class TestCaseResponse(BaseModel):
     project_id: Optional[str]
 
     spec_kind: Optional[str] = None
+    business_flow_check: BusinessFlowCheck | None = None
     purpose: Optional[str] = None
     role: Optional[str] = None
     preconditions: List[str] = Field(default_factory=list)

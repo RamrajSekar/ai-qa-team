@@ -45,6 +45,13 @@ export interface CatalogCase {
   knowledge_version_id?: string;
   acceptance_criteria_refs?: string[];
   rule_references?: string[];
+  business_flow_check?: {
+    status: "checked" | "needs_review" | "not_checked";
+    title?: string | null;
+    role?: string | null;
+    conditions?: string | null;
+    issues: { message: string; test_step?: number | null; flow_step?: number | null }[];
+  } | null;
   steps: { description?: string; action: string; expected?: string | null }[];
 }
 
@@ -54,20 +61,21 @@ function HistoryDate({ value, includeTime = false }: { value?: string; includeTi
   return <time dateTime={date.toISOString()}>{includeTime ? date.toLocaleString() : date.toLocaleDateString()}</time>;
 }
 
+function HistoryField({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div>
+    <dt className="inline font-semibold">{label}:</dt>{" "}
+    <dd className="m-0 inline [overflow-wrap:anywhere]">{children}</dd>
+  </div>;
+}
+
 function CatalogHistory({ createdAt, createdBy, review, children }: {
   createdAt?: string; createdBy?: string; review?: { label: string; actor?: string | null };
   children?: React.ReactNode;
 }) {
-  return <dl className="text-xs leading-tight">
-    <div><dt className="inline font-semibold">Created date:</dt>{" "}
-      <dd className="inline"><HistoryDate value={createdAt} /></dd>
-    </div>
-    <div><dt className="inline font-semibold">Created by:</dt>{" "}
-      <dd className="inline [overflow-wrap:anywhere]">{createdBy || "Not recorded"}</dd>
-    </div>
-    {review && <div><dt className="inline font-semibold">{review.label}:</dt>{" "}
-      <dd className="inline [overflow-wrap:anywhere]">{review.actor || "Not recorded"}</dd>
-    </div>}
+  return <dl className="m-0 text-xs leading-tight">
+    <HistoryField label="Created date"><HistoryDate value={createdAt} /></HistoryField>
+    <HistoryField label="Created by">{createdBy || "Not recorded"}</HistoryField>
+    {review && <HistoryField label={review.label}>{review.actor || "Not recorded"}</HistoryField>}
     {children}
   </dl>;
 }
@@ -75,23 +83,21 @@ function CatalogHistory({ createdAt, createdBy, review, children }: {
 type LatestExecution = { verdict: string; recorded_at: string; execution_id?: string | null };
 type ResultSummary = { design_status?: string | null; approved_version_id: string | null; approved_by_display_name?: string | null; manual: LatestExecution | null; automated: LatestExecution | null };
 
-function ExecutionHistory({ label, result, empty, executionLink, testcaseId }: {
-  label: string; result?: LatestExecution | null; empty: string; executionLink?: string; testcaseId: string;
+function ExecutionHistory({ label, dateLabel, result, empty, executionLink, testcaseId }: {
+  label: string; dateLabel: string; result?: LatestExecution | null; empty: string; executionLink?: string; testcaseId: string;
 }) {
-  return <div className="flex items-baseline gap-x-1 whitespace-nowrap">
-    <dt className="font-semibold">{label}:</dt>
-    <dd className="flex items-baseline gap-x-1">
+  return <>
+    <HistoryField label={label}>
       {result ? <>
         {executionLink && <>
           <Link className="design-source-link" aria-label={`Execution for ${testcaseId}`} href={executionLink}>View</Link>
-          <span aria-hidden="true">·</span>
+          <span aria-hidden="true"> · </span>
         </>}
         <span>{designStatusLabel(result.verdict)}</span>
-        <span aria-hidden="true">·</span>
-        <HistoryDate value={result.recorded_at} includeTime />
       </> : empty}
-    </dd>
-  </div>;
+    </HistoryField>
+    {result && <HistoryField label={dateLabel}><HistoryDate value={result.recorded_at} includeTime /></HistoryField>}
+  </>;
 }
 
 export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "testcases" }) {
@@ -249,10 +255,10 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
               <CatalogHistory createdAt={testcase.created_at} createdBy={testcase.created_by}
                 review={testcase.status === "rejected" ? { label: "Rejected by", actor: testcase.rejected_by }
                   : testcase.approved_version_id || result?.approved_version_id ? { label: "Approved by", actor: result?.approved_by_display_name || testcase.approved_by_display_name } : undefined}>
-                {manualEnabled && <ExecutionHistory label="Latest Execution" result={result?.manual}
+                {manualEnabled && <ExecutionHistory label="Latest Execution" dateLabel="Last Execution Date" result={result?.manual}
                   empty={summaries ? "Not run" : summaryError ? "Unavailable" : "Loading…"} testcaseId={testcase.testcase_id}
                   executionLink={manualExecutionId ? `${projectPath}/test-execution?execution=${encodeURIComponent(manualExecutionId)}` : undefined} />}
-                {automationEnabled && <ExecutionHistory label="Latest automated execution" result={result?.automated}
+                {automationEnabled && <ExecutionHistory label="Latest automated execution" dateLabel="Last Automated Execution Date" result={result?.automated}
                   empty="Not recorded in this result system" testcaseId={testcase.testcase_id} />}
               </CatalogHistory>
             </td>

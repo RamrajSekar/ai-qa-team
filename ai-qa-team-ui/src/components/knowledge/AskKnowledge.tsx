@@ -17,7 +17,7 @@ export default function AskKnowledge({base,onInspect,onCorrect}:{base:string;onI
     if(retry)request.current=null;
     request.current ||=crypto.randomUUID().replaceAll("-","");
     setBusy(true);setError("");setAnswer(null);
-    try{setAnswer(await knowledgeRequest<Answer>(base+"/ask",{question,request_id:request.current}));request.current=null;}
+    try{setAnswer(await knowledgeRequest<Answer>(base+"/ask",{question,request_id:request.current},"Looking up approved knowledge…"));request.current=null;}
     catch(failure){setError(failure instanceof Error?failure.message:"Could not answer. The request may have used your allowance.");}
     finally{setBusy(false);}
   }

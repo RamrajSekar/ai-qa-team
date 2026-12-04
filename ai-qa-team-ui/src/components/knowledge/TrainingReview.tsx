@@ -80,6 +80,8 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
   const accepted = proposals.some(item => item.decision === "confirmed") || session.removed_claim_ids.length > 0;
   const noChanges = !session.removed_claim_ids.length && proposals.every(item => item.decision === "rejected");
   const hasUndecided = proposals.some(item => item.decision === "pending");
+  const flowReview = session.business_flow_review;
+  const flowConflict = flowReview?.similar.some(item => item.conflict) ?? false;
 
   async function approveVersion(versionId: string) {
     await knowledgeRequest(`${base}/versions/${versionId}/approve`, {});
@@ -97,18 +99,30 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
   return <section aria-label="Training review" className="workspace-card p-5 space-y-4">
     <div><h2>{session.mode === "removal" ? "Review removal" : session.mode === "correction" ? "Review correction" : "Review knowledge"}</h2>{session.mode === "training" && <p>{session.title}</p>}</div>
 
+    {flowReview && <div className="space-y-2">
+      {flowReview.previous && <details open><summary>Current approved flow</summary>
+        <p className="whitespace-pre-wrap">{flowReview.previous}</p>
+        <p>Approving this correction replaces the current flow for this role and conditions.</p>
+      </details>}
+      {flowConflict && <p role="alert">This flow conflicts with approved steps for the same role and conditions. Reject it or submit a correction in Teach using the approved flow’s title.</p>}
+      {flowReview.similar.map(item => <details key={item.title}><summary>{item.conflict ? "Conflicting flow" : "Related flow"} · {item.title}</summary>
+        <p className="whitespace-pre-wrap">{item.evidence}</p>
+      </details>)}
+    </div>}
     {session.state !== "rejected" && session.base_version_id !== currentVersionId && session.saved_version?.status !== "approved" && <div className="design-state">
+      {flowReview ? <p>Approved knowledge changed. Submit the flow again in Teach to check it against the current version.</p> : <>
       <p>Knowledge changed. Review your saved proposals against the current version; no new AI request is needed.</p>
       <button className="workspace-button" disabled={dirty || saving} onClick={() => void perform(() => knowledgeRequest(path + "/rebase", {
         request_id: crypto.randomUUID().replaceAll("-", ""), expected_revision: session.revision,
       }))}>Review against current knowledge</button>
+      </>}
     </div>}
     {session.extraction_state !== "completed" && <>
       <p role="status">{session.extraction_state === "running" ? "Extraction is running. Refresh status; no automatic retry will occur." : session.extraction_state === "uncertain" ? "The extraction outcome is uncertain. Refresh first. An explicit retry may spend another AI request." : "Training is saved. Extraction has not started."}</p>
       {session.extraction_state !== "running" && <button className="workspace-button" disabled={saving} onClick={() => {
         const uncertain = session.extraction_state === "uncertain";
         if (uncertain && !window.confirm("Retry extraction? The previous request may already have been charged. This explicit retry may use another AI request.")) return;
-        void perform(() => knowledgeRequest(path + "/extract", { retry_uncertain: uncertain, expected_attempt: session.attempt }));
+        void perform(() => knowledgeRequest(path + "/extract", { retry_uncertain: uncertain, expected_attempt: session.attempt }, "Extracting knowledge…"));
       }}>{session.extraction_state === "uncertain" ? "Retry extraction explicitly" : "Start extraction"}</button>}
     </>}
     {session.mode === "removal" && <div>
@@ -123,7 +137,7 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
     }} />}
       {editable && proposals.length > 0 && <>{(["confirmed","rejected"] as const).map(decision=><IconAction key={decision}
         action={decision === "confirmed" ? "approveAll" : "rejectAll"} label={decision === "confirmed" ? "Approve all undecided" : "Reject all undecided"}
-        disabled={saving || !hasUndecided} onClick={()=>{edits.current++;setProposals(items=>items.map(item=>item.decision === "pending" ? {...item,decision} : item));setDirty(true);setError("");}} />)}</>}
+        disabled={saving || !hasUndecided || (flowConflict && decision === "confirmed")} onClick={()=>{edits.current++;setProposals(items=>items.map(item=>item.decision === "pending" ? {...item,decision} : item));setDirty(true);setError("");}} />)}</>}
     </div>
     {proposals.length > 0 && <h3>{session.mode === "correction" ? "Corrections" : "Additions"}</h3>}
     <fieldset disabled={saving} className="space-y-4 border-0 p-0 m-0">
@@ -157,8 +171,8 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
           {item.decision === "confirmed" ? "Approved" : item.decision === "clarify" ? "Needs clarification" : item.decision}
         </DesignBadge></td>
         {editable && <td><div className="flex w-max items-center gap-2">
-          <IconAction action="approve" label="Approve proposal" onClick={() => update(item.claim.claim_id, { decision: "confirmed" })} />
-          <IconAction action="edit" label="Edit" onClick={() => setEditId(editId === item.claim.claim_id ? null : item.claim.claim_id)} />
+          <IconAction action="approve" label="Approve proposal" disabled={flowConflict} onClick={() => update(item.claim.claim_id, { decision: "confirmed" })} />
+          {!item.claim.claim_id.startsWith("FLOW_") && <IconAction action="edit" label="Edit" onClick={() => setEditId(editId === item.claim.claim_id ? null : item.claim.claim_id)} />}
           <IconAction action="reject" label="Reject" onClick={() => update(item.claim.claim_id, { decision: "rejected" }, session.proposals.find(proposal => proposal.claim.claim_id === item.claim.claim_id)?.claim)} />
           <IconAction action="clarify" label="Clarify" onClick={() => update(item.claim.claim_id, { decision: "clarify" })} />
         </div></td>}
@@ -168,7 +182,7 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
     {editable && <><p role="status">{saveNote}</p>{noChanges && <p>No changes selected.</p>}
       <IconAction action={noChanges ? "delete" : canApprove ? "approve" : "submit"}
         label={noChanges ? "Discard review" : canApprove ? "Approve changes" : "Submit for approval"}
-        disabled={saving || autoSaving || dirty || (!noChanges && (unresolved || !accepted)) || (session.mode === "removal" && !reason.trim()) || !!error}
+        disabled={saving || autoSaving || dirty || (!noChanges && (unresolved || !accepted || flowConflict)) || (session.mode === "removal" && !reason.trim()) || !!error}
         onClick={() => { if (noChanges && !window.confirm("Discard this review? Approved knowledge will not change.")) return; void perform(finishReview); }} /></>}
     {session.state === "rejected" && <p role="status">Review completed — no changes accepted. Approved knowledge is unchanged.</p>}
     {session.saved_version && <section aria-label="Saved knowledge changes" className="space-y-3">

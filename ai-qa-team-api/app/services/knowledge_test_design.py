@@ -1,8 +1,10 @@
 from fastapi import HTTPException
 
 from app.models.test_design import ScenarioIntents, DesignedTestCases
+from app.models.business_flow import normalized
 from app.services.ai.ai_usage_policy import AIOperation
 from app.services.product_knowledge import ProductKnowledge
+from app.services.business_flows import check_steps, sourced_flows
 from app.utils.feature_flags import require_features
 
 
@@ -53,20 +55,52 @@ class KnowledgeTestDesign:
             raise HTTPException(409, "Scenario knowledge or analysis changed. Review a successor scenario before test design.")
         story = await self.knowledge.story(project, scenario["story_id"])
         story = context.get("requirements_story", story)
+        flows = await sourced_flows(self.knowledge, project, context["knowledge"])
+        scenario_flows = set(scenario.get("rule_references") or []) & flows.keys()
         result = await self.knowledge.ai(AIOperation.TEST_DESIGN, project, user,
             {"story": story, "scenario": {key: scenario.get(key) for key in (
                 "scenario_id", "title", "description", "purpose", "role", "coverage_type", "preconditions",
                 "expected_outcome", "acceptance_criteria_refs", "rule_references")},
-             "approved_context": context, "requested_count": count, "complexity": complexity}, DesignedTestCases,
+             "approved_context": context, "requested_count": count, "complexity": complexity,
+             "approved_business_flows": {key: flow.model_dump() for key, flow in flows.items()}}, DesignedTestCases,
             "test_design_v1", story_id=scenario["story_id"], scenario_id=scenario["scenario_id"],
             task_instructions="Match the requested complexity within the approved scenario and requirements. "
                 "Basic covers a focused check; Medium combines relevant conditions; Advanced covers multi-step or edge conditions only when supported. "
-                "Never invent behavior, data constraints or expectations to increase complexity. Return fewer distinct cases when the approved scope is limited.")
+                "Never invent behavior, data constraints or expectations to increase complexity. Return fewer distinct cases when the approved scope is limited. "
+                "When an approved business flow matches the scenario's role, conditions, and outcome, select its ID in business_flow_claim_id. "
+                "Copy the applicable ordered actions and expected results as written. Map each copied flow step to its test procedure step "
+                "in business_flow_steps using one-based indices, and cite the flow in rule_references. "
+                "If no flow clearly applies, return null and an empty mapping. Do not force the happy path onto a negative or exception case.")
         items = result.testcases[:count]
         if len({item.title.strip().lower() for item in items}) != len(items):
             raise HTTPException(502, "AI returned duplicate test cases. No drafts were saved.")
+        plans = []
         for item in items:
             self.references(item, story, context["knowledge"])
+            selected_flow = item.business_flow_claim_id
+            if (selected_flow and selected_flow not in flows) or (item.business_flow_steps and not selected_flow):
+                raise HTTPException(502, "Generated steps cited an unavailable approved business flow. No drafts were saved.")
+            flow_id = selected_flow or (next(iter(scenario_flows)) if len(scenario_flows) == 1 else None)
+            plan = item.model_dump(exclude={"business_flow_claim_id", "business_flow_steps"})
+            plan["public_data"] = {entry.name: entry.value for entry in item.public_data}
+            if flow_id:
+                flow = flows[flow_id]
+                issues = check_steps(flow, item.procedure, item.business_flow_steps)
+                if scenario_flows and flow_id not in scenario_flows:
+                    issues.insert(0, {"message": "The selected flow differs from the scenario’s approved flow. Confirm the intended path."})
+                role = item.role or scenario.get("role")
+                if role and normalized(role) != normalized(flow.role):
+                    issues.insert(0, {"message": f"Confirm whether this test should use the approved flow role: {flow.role}"})
+                plan["business_flow_check"] = {"status": "needs_review" if issues else "checked", "title": flow.title,
+                                               "role": flow.role, "conditions": flow.conditions,
+                                               "claim_id": flow_id, "knowledge_version_id": context["knowledge"]["version_id"],
+                                               "issues": issues}
+                plan["rule_references"] = list(dict.fromkeys([flow_id, *plan["rule_references"]]))
+                if len(plan["rule_references"]) > 30:
+                    raise HTTPException(502, "Generated coverage cited too many rules. No drafts were saved.")
+            else:
+                plan["business_flow_check"] = {"status": "not_checked", "issues": []}
+            plans.append(plan)
         if context.get("design_basis") in ("approved_story_only","approved_story_with_knowledge"):
             await self.knowledge.generation_context(project,scenario["story_id"],scenario["requirements_context_id"])
-        return [{**item.model_dump(), "public_data": {entry.name: entry.value for entry in item.public_data}} for item in items], context
+        return plans, context

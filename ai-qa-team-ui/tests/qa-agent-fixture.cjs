@@ -25,6 +25,14 @@ async function fixture(browser, t, {role='ADMIN',empty=false,withoutCriteria=fal
     let r=reviews.find(r=>r.review_id===body.request_id);
     if(!r){const parent=versions.find(v=>v.version_id===active);r={review_id:body.request_id,title:body.title,mode:body.mode||'training',source_id:null,base_version_id:active,draft_version_id:id(),state:'reviewing',revision:0,attempt:0,extraction_state:body.mode==='training'?'not_started':'completed',proposals:[],clarification_questions:[],clarification_answers:{},removed_claim_ids:[],source:body.source};
      if(body.mode==='correction')r.proposals=[{claim:structuredClone(parent.claims.find(c=>c.claim_id===body.claim_id)),decision:'pending'}];
+     if(body.business_flow){
+      const flow=body.business_flow;
+      const statement=flow.steps.map((step,index)=>`${index+1}. ${step.action}\nExpected: ${step.expected}`).join('\n');
+      r.source_id=id();r.extraction_state='completed';
+      sources.push({source_id:r.source_id,title:flow.title,kind:'document',text:statement,segments:[],origin:{kind:'business_flow',business_flow:flow}});
+      r.proposals=[{claim:{claim_id:'FLOW_'+id(),category:'workflow',epistemic_status:'expected',statement,quote:statement,source_id:r.source_id,segment_index:null},decision:'pending'}];
+      r.business_flow_review={previous:null,similar:[]};
+     }
      if(body.mode==='removal')r.removed_claim_ids=[body.claim_id];reviews.unshift(r);}
     json=r;
    }else json=reviews;

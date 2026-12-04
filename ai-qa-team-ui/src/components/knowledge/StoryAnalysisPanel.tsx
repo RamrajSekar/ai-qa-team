@@ -60,7 +60,7 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
         resolutions: Object.entries(resolutions).flatMap(([finding_id, { decision, rationale }]) => decision ? [
           { finding_id, decision, rationale: decision === "clarified" ? rationale.trim() : "" },
         ] : []),
-      } : {});
+      } : {}, review ? undefined : "Analyzing story…");
       await load();
       window.dispatchEvent(new Event("story-analysis-updated"));
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not analyze or review story."); }

@@ -1,7 +1,10 @@
+import { withAIProgress } from "./ai-progress";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL as string;
 
 interface APIOptions extends RequestInit {
   retry?: boolean;
+  aiProgress?: string;
 }
 
 interface ApiResponse {
@@ -46,6 +49,10 @@ function waitForRefresh(pending: Promise<boolean>, signal?: AbortSignal | null):
    ✔ Token refresh flow
 ----------------------------------------------------- */
 export async function apiFetch(url: string, options: APIOptions = {}): Promise<ApiResponse> {
+  if (options.aiProgress) {
+    const { aiProgress, ...request } = options;
+    return withAIProgress(aiProgress, () => apiFetch(url, request));
+  }
   const path = url.startsWith("http") ? url : `${API_URL}${url}`;
 
   const { retry, ...requestOptions } = options;

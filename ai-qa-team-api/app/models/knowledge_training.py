@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 from app.models.approved_visual_run import Contract, Identifier, RequestKey, VisibleText
 from app.models.product_knowledge import KnowledgeClaim, KnowledgeSourceInput
+from app.models.business_flow import BusinessFlow
 
 
 class TrainingStart(Contract):
@@ -13,13 +14,14 @@ class TrainingStart(Contract):
     source_id: RequestKey | None = None
     story_id: Identifier | None = None
     claim_id: Identifier | None = None
+    business_flow: BusinessFlow | None = None
 
     @model_validator(mode="after")
     def inputs(self):
         if self.mode == "training":
-            if sum(value is not None for value in (self.source, self.source_id, self.story_id)) != 1 or self.claim_id:
+            if sum(value is not None for value in (self.source, self.source_id, self.story_id, self.business_flow)) != 1 or self.claim_id:
                 raise ValueError("Choose one source for training")
-        elif not self.claim_id or self.source is not None or self.source_id or self.story_id:
+        elif not self.claim_id or self.source is not None or self.source_id or self.story_id or self.business_flow is not None:
             raise ValueError("Choose an approved rule for correction/removal")
         return self
 

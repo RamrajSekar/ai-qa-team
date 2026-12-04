@@ -7,10 +7,22 @@ const {fixture,base}=require('./qa-agent-fixture.cjs');
 test('story-only review without acceptance criteria is labelled and survives refresh',async t=>{
  const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL||'msedge'});t.after(()=>browser.close());
  const f=await fixture(browser,t,{withoutCriteria:true});
+ let release;
+ const held=new Promise(resolve=>{release=resolve;});
+ t.after(release);
+ await f.context.route(url=>url.pathname.endsWith('/analyze'),async route=>{
+  if(route.request().method()==='POST')await held;
+  return route.fallback();
+ });
  await f.page.goto(base+'/projects/P1/stories/ST1');
  await f.page.getByRole('heading',{name:'Review story clarity'}).waitFor();
  assert.equal(f.calls.filter(c=>c.path.endsWith('/analyze')).length,0);
  await f.page.getByRole('button',{name:'Analyze with AI'}).click();
+ const progress=f.page.getByRole('progressbar',{name:'AI request progress'});
+ await progress.waitFor();
+ await f.page.getByText('Analyzing story…',{exact:true}).waitFor();
+ release();
+ await progress.waitFor({state:'hidden'});
  await f.page.getByText('Knowledge comparison: Not compared.',{exact:true}).waitFor();
  assert.equal(await f.page.getByRole('link',{name:'Inspect approved knowledge version'}).count(),0);
  const findings = f.page.getByRole('table', {name: 'Findings'});
