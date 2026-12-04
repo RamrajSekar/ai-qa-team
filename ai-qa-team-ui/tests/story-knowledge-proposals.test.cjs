@@ -9,7 +9,7 @@ for(const manual of [false,true])for(const update of [false,true])test(`${manual
  await f.context.route(url=>url.pathname.endsWith('/knowledge-proposals'),route=>{
   if(route.request().method()==='OPTIONS')return route.fulfill({headers,status:204});
   if(route.request().method()==='POST'){posts.push(route.request().postDataJSON());return route.fulfill({headers,json:session});}
-  return route.fulfill({headers,json:{version_id:'e'.repeat(32),pending_review_id:null,rules:update?[{claim_id:'K1',statement:'Old approved behavior.'}]:[]}});
+  return route.fulfill({headers,json:{version_id:'e'.repeat(32),pending_review_id:null,rules:update?[{claim_id:'K1',statement:'Old approved behavior.',story_changed:true}]:[]}});
  });
  await f.context.route(url=>url.pathname==='/projects/P1/knowledge/training/'+id,route=>route.fulfill({headers,json:session}));
  await f.page.goto(base+'/projects/P1/stories/ST1');
@@ -35,4 +35,20 @@ test('pending story proposal offers resume only and does not create another draf
  assert.equal(await f.page.getByRole('button',{name:'Add knowledge',exact:true}).count(),0);
  assert.equal(await f.page.getByRole('button',{name:'Update knowledge',exact:true}).count(),0);
  assert.equal(posts,0);
+});
+
+test('unchanged story hides the entire Knowledge section even when comparison needs refresh',async t=>{
+ const f=await fixture(browser,t);
+ const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true'};
+ await f.context.route(url=>url.pathname.endsWith('/stories/ST1/analysis'),route=>route.fulfill({headers,json:{
+  analysis_id:'a'.repeat(32),status:'reviewed',stale:true,findings:[],story_approval:{state:'approved',approved_by_name:'Alice'},
+ }}));
+ await f.context.route(url=>url.pathname.endsWith('/knowledge-proposals'),route=>route.fulfill({headers,json:{
+  version_id:'e'.repeat(32),pending_review_id:null,rules:[{claim_id:'K1',statement:'Current approved behavior.',story_changed:false}],
+ }}));
+ const options=f.page.waitForResponse(response=>response.url().endsWith('/knowledge-proposals'));
+ await f.page.goto(base+'/projects/P1/stories/ST1');
+ await options;
+ await f.page.getByRole('heading',{name:'Review story clarity'}).waitFor();
+ assert.equal(await f.page.getByRole('region',{name:'Knowledge from approved story'}).count(),0);
 });

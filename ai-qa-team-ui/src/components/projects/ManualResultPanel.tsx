@@ -12,8 +12,9 @@ interface Version { version_id: string; case: { title: string; purpose?: string;
 interface Result { execution_id?: string | null; run_id: string; mode: string; lifecycle: string; verdict: Verdict; actual_result: string; executor_id: string; executor_display_name?: string | null; recorded_at: string; specification: { approved_by?: string; approved_by_display_name?: string; approved_at?: string; version_id: string; case: Version["case"] }; environment?: { name?: string; env_id: string } | null }
 interface State { eligible_version: Version | null; reason: string | null; records: Result[]; has_more: boolean; environments: { env_id: string; name: string }[] }
 
-export default function ManualResultPanel({ projectId, testcaseId, title, onClose, onSaved, executionId }: {
+export default function ManualResultPanel({ projectId, testcaseId, title, onClose, onSaved, executionId, onSnapshots }: {
   projectId: string; testcaseId: string; title: string; onClose: () => void; onSaved: () => Promise<void>; executionId?: string;
+  onSnapshots?: (runId: string) => void;
 }) {
   const base = `/projects/${encodeURIComponent(projectId)}/test-results/cases/${encodeURIComponent(testcaseId)}`;
   const [state, setState] = useState<State | null>(null);
@@ -71,7 +72,7 @@ export default function ManualResultPanel({ projectId, testcaseId, title, onClos
   }
   function historyPage(next: number) { setLoading(true); setError(""); setSkip(next); }
   return <WorkspaceDialog open title={`Manual results: ${title}`} onClose={onClose} busy={busy} className="workspace-dialog-wide">
-    <div className="design-page manual-results"><header><p className="workspace-eyebrow">Manual testing</p><h2 className="text-xl font-semibold">{title}</h2><p>Each save creates an independent attempt against an exact approved design version. Use nonsensitive observations only; never enter credentials.</p></header>
+    <div className="design-page manual-results"><header><p className="workspace-eyebrow">Manual testing</p><h2 className="text-xl font-semibold">{title}</h2></header>
       {error && <div role="alert"><p>{error}</p><button className="workspace-button" disabled={busy} onClick={() => { setError(""); setLoading(true); void load().catch(() => setError("Could not reload results.")).finally(() => setLoading(false)); }}>Refresh results</button></div>}
       {message && <p role="status">{message}</p>}
       {loading ? <p role="status">Loading manual results…</p> : state && <>
@@ -87,6 +88,8 @@ export default function ManualResultPanel({ projectId, testcaseId, title, onClos
           {saveHint && <p id="manual-result-save-hint" role="status" className="workspace-metadata">{saveHint}</p>}
           <button className="workspace-button workspace-primary" aria-describedby={saveHint ? "manual-result-save-hint" : undefined} disabled={busy || !actual.trim() || !verdict || (verdict === "passed" && !allVerified)}>{busy ? "Saving…" : "Save result"}</button>
         </form> : <p role="status">{state.reason || "Review and approve a test design before recording results."}</p>}
+        {executionId && onSnapshots && state.records[0] && <button type="button" className="workspace-button"
+          disabled={busy} onClick={() => onSnapshots(state.records[0].run_id)}>Attach snapshots</button>}
         <section><h3 className="font-semibold">Attempt history</h3><p className="workspace-metadata">Human-reported results are not automation verification. Earlier versions remain historical evidence.</p>
           {!state.records.length && <p>No attempts recorded on this page.</p>}
           {state.records.map(result => <details className="manual-attempt" key={result.run_id}><summary><DesignBadge>{labels[result.verdict]}</DesignBadge> · {result.mode} · {new Date(result.recorded_at).toLocaleString()}</summary>

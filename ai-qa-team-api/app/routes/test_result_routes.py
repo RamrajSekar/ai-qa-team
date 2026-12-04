@@ -1,11 +1,12 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 
 from app.db.connection import db
 from app.models.test_result import ManualResultInput, ManualExecutionInput
 from app.routes.approved_visual_runs import actor_id
 from app.services.test_results import TestResults
+from app.services.manual_test_snapshots import IMAGE_FORMATS, MAX_BYTES, MAX_IMAGES, ManualTestSnapshots
 from app.utils.auth_dependency import get_current_user
 from app.utils.feature_flags import feature_required
 from app.utils.project_authorization import require_project_member
@@ -20,6 +21,40 @@ router = APIRouter(prefix="/projects/{project_id}/test-results", tags=["Manual t
     dependencies=[Depends(feature_required("manual_test_results", "test_generation"))])
 
 RunId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
+SnapshotId = Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
+
+
+async def snapshot_scope(project_id: str, execution_id: RunId, response: Response,
+                         run_id: str | None = Query(None, pattern=r"^[0-9a-f]{32}$"),
+                         user=Depends(get_current_user)):
+    await require_project_member(project_id, user)
+    service = ManualTestSnapshots(db, project_id, execution_id, run_id)
+    await service.check_parent()
+    response.headers["Cache-Control"] = "private, no-store"
+    return service
+
+
+@router.get("/executions/{execution_id}/snapshots")
+async def list_snapshots(service=Depends(snapshot_scope)):
+    return {"snapshots": await service.list(), "max_images": MAX_IMAGES, "max_bytes": MAX_BYTES}
+
+
+@router.post("/executions/{execution_id}/snapshots", status_code=201)
+async def upload_snapshot(request: Request, service=Depends(snapshot_scope)):
+    media_type = request.headers.get("content-type")
+    if media_type not in IMAGE_FORMATS:
+        raise HTTPException(415, "Upload a PNG or JPEG screenshot.")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_BYTES:
+            raise HTTPException(413, "The screenshot is larger than 2 MB.")
+        data.extend(chunk)
+    return await service.add(data, media_type)
+
+
+@router.get("/executions/{execution_id}/snapshots/{snapshot_id}")
+async def view_snapshot(snapshot_id: SnapshotId, service=Depends(snapshot_scope)):
+    return await service.image(snapshot_id)
 
 
 @router.get("/attempts/{run_id}/bugs")
