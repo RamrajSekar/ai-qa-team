@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { LoaderCircle } from "lucide-react";
 import { apiFetch } from "@/utils/api";
 import { useFeatures } from "@/components/providers/FeatureFlagsProvider";
 import ScenarioModal from "@/components/scenarios/ScenarioModal";
@@ -11,8 +10,9 @@ import ComplexitySelect, { type GenerationComplexity } from "./ComplexitySelect"
 
 interface Source { id: string; title: string; description?:string; acceptance_criteria?:string }
 
-export default function CatalogCreation({ kind, projectId, onSaved }: {
+export default function CatalogCreation({ kind, projectId, onSaved, onGeneratingChange }: {
   kind: "scenarios" | "testcases"; projectId: string; onSaved: () => Promise<void>;
+  onGeneratingChange: (generating: boolean) => void;
 }) {
   const { enabled } = useFeatures();
   const knowledgeEnabled=kind==="scenarios"&&enabled("product_knowledge","story_analysis");
@@ -65,6 +65,7 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
 
   async function generate() {
     setOperation("generation");
+    onGeneratingChange(true);
     setError("");
     setMessage("");
     try {
@@ -78,7 +79,7 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
       setMessage(kind === "scenarios" ? response.data.summary?.message || `${response.data.scenarios.length} scenarios generated.` : `${Array.isArray(response.data) ? response.data.length : 0} detailed test cases generated. Review before approval.`);
       await onSaved();
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Generation could not be completed."); }
-    finally { setOperation(null); }
+    finally { setOperation(null); onGeneratingChange(false); }
   }
 
   return <div className="design-create space-y-3">
@@ -100,9 +101,7 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
       <div className="catalog-actions">
         <button className="workspace-button" disabled={busy || !source} onClick={() => setEditing(true)}>Add manually</button>
         <button className="workspace-button workspace-primary" aria-busy={generating} disabled={busy || !source || (kind === "scenarios" && !enabled("story_management"))} onClick={() => void generate()}>
-          {generating && <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />}
-          {generating ? kind === "scenarios" ? "Generating scenarios…" : "Generating test cases…"
-            : kind === "scenarios" ? "Generate scenarios with AI" : "Generate test case"}
+          {kind === "scenarios" ? "Generate scenarios with AI" : "Generate test case"}
         </button>
         <button className="workspace-button" disabled={busy} onClick={() => setOpen(false)}>Close</button>
       </div>

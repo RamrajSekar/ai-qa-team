@@ -1,7 +1,7 @@
 "use client";
 
 import ComplexitySelect, { type GenerationComplexity } from "../projects/ComplexitySelect";
-import { LoaderCircle, X } from "lucide-react";
+import { X } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import type { Scenario } from "@/types/scenario";
@@ -13,9 +13,10 @@ interface Props {
   scenario: Scenario | null;
   onClose: () => void;
   onApproved: (scenario: Scenario) => void;
+  onGeneratingChange: (generating: boolean) => void;
 }
 
-export default function ScenarioViewer({ open, scenario, onClose, onApproved }: Props) {
+export default function ScenarioViewer({ open, scenario, onClose, onApproved, onGeneratingChange }: Props) {
   const { enabled } = useFeatures();
   const [complexity, setComplexity] = useState<GenerationComplexity>("basic");
   const [request, setRequest] = useState<"POST" | "PUT" | null>(null);
@@ -27,6 +28,7 @@ export default function ScenarioViewer({ open, scenario, onClose, onApproved }: 
 
   async function perform(path: string, method: "POST" | "PUT", onSuccess: (data: unknown) => void) {
     setRequest(method);
+    if (method === "POST") onGeneratingChange(true);
     setError("");
     try {
       const response = await apiFetch(path, { method });
@@ -38,6 +40,7 @@ export default function ScenarioViewer({ open, scenario, onClose, onApproved }: 
       setError(failure instanceof Error ? failure.message : "Could not complete the request.");
     } finally {
       setRequest(null);
+      if (method === "POST") onGeneratingChange(false);
     }
   }
 
@@ -126,8 +129,7 @@ export default function ScenarioViewer({ open, scenario, onClose, onApproved }: 
             onClick={() => void perform(`/testcases/generate?scenario_id=${scenarioId}&project_id=${projectId}&count=1&complexity=${complexity}&request_id=${crypto.randomUUID().replaceAll("-", "")}`, "POST", data => {
               if (!Array.isArray(data) || !data.length) throw new Error("No test cases were returned.");
               setGeneratedIds(data.map(item => item.testcase_id));
-            })}>{generating && <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />}
-              {generating ? "Generating test case…" : "Generate test case"}</button>}
+            })}>Generate test case</button>}
           <button
             onClick={onClose}
             className="px-4 py-2 border rounded hover:bg-gray-100"

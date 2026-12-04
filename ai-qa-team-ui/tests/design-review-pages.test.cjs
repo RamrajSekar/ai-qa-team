@@ -6,13 +6,14 @@ const {mkdirSync}=require('node:fs');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3123';let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});
 after(async()=>browser?.close());
-async function fixture(t,{execution=false,manual=false,fullCatalog=false,flowCheck=false}={}){
+async function fixture(t,{execution=false,manual=false,fullCatalog=false,flowCheck=false,viewerGeneration=false}={}){
  const context=await browser.newContext();t.after(()=>context.close());
  await context.addCookies([{name:'access_token',value:'synthetic-only',url:base}]);
  const story={id:'ST1',story_id:'ST1',project_id:'P1',title:'Save an order',acceptance_criteria:'Order saved appears',created_at:'2026-11-12'};
  const project={project_id:'P1',name:'Design workspace',current_user_role:'ADMIN'};
  const scenarios=[{scenario_id:'SC1',story_id:'ST1',project_id:'P1',title:'Save a valid order',approved:true,design_basis:'approved_story_only',target_release:'Story requirements',steps:[],created_by:'fixture@example.test'},{scenario_id:'SC2',story_id:'ST1',project_id:'P1',title:'Reject empty order',approved:false,steps:[]}];
  if(fullCatalog){scenarios[0].approved=false;scenarios[1].created_by='fixture@example.test';for(let i=3;i<=51;i++)scenarios.push({...scenarios[0],scenario_id:'SC'+i,title:'Coverage '+i});}
+ if(viewerGeneration)Object.assign(scenarios[0],{spec_kind:'coverage-intent-v1',expected_outcome:'Order saved'});
  const cases=[{testcase_id:'TC1',scenario_id:'SC1',project_id:'P1',title:'Save order with required data',status:'draft',preconditions:['Customer is active'],steps:[{action:'Click Save order',expected:'Order saved'}],created_by:'fixture@example.test',created_at:'2026-11-12T12:00:00Z',approved_version_id:'b'.repeat(32),approved_by_display_name:'QA Reviewer'}];
  scenarios[0].created_at='2026-11-11T12:00:00Z';scenarios[0].approved_by='reviewer@example.test';
  scenarios[1].status='rejected';scenarios[1].rejected_by='second@example.test';
@@ -98,8 +99,9 @@ test('test case review shows generated flow differences with both step numbers',
  await report.getByText('Save an order · Clerk · Order is editable',{exact:true}).waitFor();
  await report.getByText('Test step 1 · Flow step 2 — Compare with the approved expected result.',{exact:true}).waitFor();
 });
-for(const scenario of [true,false])test(`${scenario?'scenario':'test case'} generation shows a spinner and disables duplicate submission while pending`,async t=>{
- const {page}=await fixture(t);
+for(const entry of ['scenarios','testcases','scenario viewer'])test(`${entry} uses the page-level generation progress indicator`,async t=>{
+ const scenario=entry==='scenarios',viewer=entry==='scenario viewer';
+ const {page}=await fixture(t,{viewerGeneration:viewer});
  let release;
  const pending=new Promise(resolve=>{release=resolve;});
  t.after(release);
@@ -107,20 +109,30 @@ for(const scenario of [true,false])test(`${scenario?'scenario':'test case'} gene
  await page.context().route(url=>url.pathname===(scenario?'/scenarios/generate-from-story':'/testcases/generate'),async route=>{
   if(route.request().method()==='OPTIONS')return route.fulfill({headers,status:204});
   await pending;
+  if(viewer)return route.fulfill({headers,status:503,json:{detail:'Generation failed in the fixture.'}});
   return route.fulfill({headers,json:scenario?{scenarios:[{scenario_id:'SC3'}],summary:{message:'Scenario ready.'}}:[{testcase_id:'TC2'}]});
  });
- await page.goto(base+'/projects/P1/'+(scenario?'scenarios':'testcases'));
- await page.getByRole('button',{name:scenario?'Add or generate scenario':'Add or generate test case',exact:true}).click();
- await page.getByLabel(scenario?'Source story':'Approved source scenario',{exact:true}).selectOption(scenario?'ST1':'SC1');
+ await page.goto(base+'/projects/P1/'+(scenario||viewer?'scenarios':'testcases'));
+ if(viewer){
+  await page.getByRole('row').filter({has:page.getByRole('button',{name:'Save a valid order',exact:true})})
+   .getByRole('button',{name:'Review scenario',exact:true}).click();
+ }else{
+  await page.getByRole('button',{name:scenario?'Add or generate scenario':'Add or generate test case',exact:true}).click();
+  await page.getByLabel(scenario?'Source story':'Approved source scenario',{exact:true}).selectOption(scenario?'ST1':'SC1');
+ }
  const generate=page.getByRole('button',{name:scenario?'Generate scenarios with AI':'Generate test case',exact:true});
  await generate.click();
- const busy=page.getByRole('button',{name:scenario?'Generating scenarios…':'Generating test cases…',exact:true});
- await busy.waitFor();
- assert.equal(await busy.isDisabled(),true);
- assert.equal(await busy.getAttribute('aria-busy'),'true');
- assert.equal(await busy.locator('svg').count(),1);
+ const progress=page.getByRole('progressbar',{name:'AI generation progress'});
+ await progress.waitFor();
+ assert.equal(await progress.getAttribute('value'),null);
+ assert.equal(await generate.isDisabled(),true);
+ assert.equal(await generate.getAttribute('aria-busy'),'true');
+ assert.equal(await generate.locator('svg').count(),0);
+ assert.equal(await progress.evaluate(element=>element.closest('[role=status]')?.textContent),scenario?'Generating scenarios…':'Generating test cases…');
  release();
- await generate.waitFor();
+ await progress.waitFor({state:'hidden'});
+ assert.equal(await generate.isEnabled(),true);
+ if(viewer)await page.getByRole('alert').filter({hasText:'Generation failed in the fixture.'}).waitFor();
 });
 test('history filters project records, retries read failures and never submits execution',async t=>{
  const{page,calls,setHistoryFails}=await fixture(t);await page.goto(base+'/projects/P1/execution-history');try { await page.getByRole('cell',{name:'EX1',exact:true}).waitFor(); } catch(error) { t.diagnostic(await page.locator('body').innerText()); throw error; }assert.equal(await page.getByRole('cell',{name:'EX2',exact:true}).count(),0);
