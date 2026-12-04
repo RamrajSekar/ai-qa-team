@@ -168,6 +168,31 @@ class KnowledgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException): await self.service.generation_context("P1", "ST1")
         self.assertTrue((await self.service.latest_analysis("P1", "ST1"))["stale"])
 
+    async def test_dismissal_requires_a_decision_and_clarification_requires_text(self):
+        await self.approved()
+        finding = {"finding_id": "F1", "category": "ambiguity", "severity": "blocker",
+                   "description": "Timing is unclear", "question": "When should it appear?"}
+        analysis = await self.analysis([finding])
+        path = self.base + f'/stories/ST1/analysis/{analysis["analysis_id"]}/review'
+        missing_text = await self.client.post(path, json={"resolutions": [
+            {"finding_id": "F1", "decision": "clarified", "rationale": "   "},
+        ]})
+        self.assertEqual(missing_text.status_code, 422)
+        dismissal = await self.client.post(path, json={"resolutions": [{"finding_id": "F1", "decision": "dismissed"}]})
+        self.assertEqual(dismissal.status_code, 200, dismissal.text)
+        self.assertEqual(dismissal.json()["resolutions"], [{"finding_id": "F1", "decision": "dismissed", "rationale": ""}])
+
+    async def test_knowledge_conflicts_cannot_be_dismissed_in_standard_review(self):
+        await self.approved()
+        finding = {"finding_id": "F1", "category": "knowledge_conflict", "severity": "blocker",
+                   "description": "The story differs from the rule", "question": "Which behavior is correct?",
+                   "criterion_quote": "Draft saved", "knowledge_claim_id": "K1"}
+        analysis = await self.analysis([finding])
+        response = await self.client.post(self.base + f'/stories/ST1/analysis/{analysis["analysis_id"]}/review',
+            json={"resolutions": [{"finding_id": "F1", "decision": "dismissed"}]})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("Review knowledge conflicts separately", response.json()["detail"])
+
     async def test_metered_extraction_validates_exact_transcript_segment(self):
         source = await self.service.add_source("P1", "reviewer", KnowledgeSourceInput(title="Demo", kind="recording_transcript", segments=[{"start_seconds": 10, "end_seconds": 15, "text": "Show Draft saved."}]))
         claim = {"claim_id": "K1", "category": "workflow", "statement": "Saved", "epistemic_status": "observed", "source_id": source["source_id"], "segment_index": 0, "quote": "Draft saved"}
