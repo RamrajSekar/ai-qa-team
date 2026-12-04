@@ -65,6 +65,11 @@ test('scenario review separates approval and coverage with page-local filters',a
  assert.equal(await history.locator('time').getAttribute('datetime'),'2026-11-11T12:00:00.000Z');
  assert.match(await history.innerText(),/Created by: fixture@example.test/);
  assert.match(await history.innerText(),/Approved by: reviewer@example.test/);
+ const gaps=await history.locator('dl > div').evaluateAll(rows=>rows.map(row=>{
+  const label=row.querySelector('dt').getBoundingClientRect(),value=row.querySelector('dd').getBoundingClientRect();
+  return value.left-label.right;
+ }));
+ assert.ok(gaps.every(gap=>gap>=0&&gap<8),`Unexpected History gaps: ${gaps}`);
  await page.getByText('second@example.test',{exact:true}).waitFor();
  await page.getByText('Rejected by:',{exact:true}).waitFor();
  assert.equal(await page.getByText('Provisional · story-only',{exact:true}).count(),0);
