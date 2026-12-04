@@ -51,6 +51,7 @@ class BusinessFlowCheck(Contract):
     conditions: str | None = None
     claim_id: str | None = None
     knowledge_version_id: str | None = None
+    expected_results_complete: bool | None = None
     issues: list[BusinessFlowIssue]
 
 

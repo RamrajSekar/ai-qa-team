@@ -28,8 +28,8 @@ class KnowledgeSourceInput(Contract):
     def source_content(self):
         if self.kind == "document" and (not self.text.strip() or self.segments):
             raise ValueError("A document requires text")
-        if self.kind == "recording_transcript" and (not self.segments or self.text):
-            raise ValueError("A recording transcript requires timestamped segments")
+        if self.kind == "recording_transcript" and bool(self.text.strip()) == bool(self.segments):
+            raise ValueError("Provide transcript text or timestamped segments")
         if len(self.text) + sum(len(segment.text) for segment in self.segments) > 60000:
             raise ValueError("Source text exceeds the supported bound")
         return self

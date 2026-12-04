@@ -33,6 +33,7 @@ export default function TestDesignReview({ testcase, projectId, canApprove, onAp
       </p> : <>
         <p>{flowCheck.status === "checked" ? "Generated steps match the approved flow." : "Review the differences in the generated steps."}</p>
         <p>{[flowCheck.title, flowCheck.role, flowCheck.conditions].filter(Boolean).join(" · ")}</p>
+        {flowCheck.expected_results_complete === false && <p>Some expected results are missing from this flow. Review them against the story or other approved rules.</p>}
         {flowCheck.issues.length > 0 && <ul className="list-disc pl-5">
           {flowCheck.issues.map((issue, index) => <li key={index}>
             {[issue.test_step && `Test step ${issue.test_step}`, issue.flow_step && `Flow step ${issue.flow_step}`].filter(Boolean).join(" · ")}

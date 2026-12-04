@@ -190,8 +190,8 @@ class ProductKnowledge:
                     raise HTTPException(409, "Resolve conflicting business flow expectations for the same role and conditions.")
                 flow_behaviors.add(behavior)
                 flows.append(flow)
-            if source["kind"] == "document":
-                valid = claim.segment_index is None and claim.quote in source["text"]
+            if not source.get("segments"):
+                valid = claim.segment_index is None and claim.quote in source.get("text", "")
             else:
                 index = claim.segment_index
                 valid = index is not None and index < len(source["segments"]) and claim.quote in source["segments"][index]["text"]
@@ -208,6 +208,7 @@ class ProductKnowledge:
             task_instructions="Return complete, standalone knowledge statements, not headings or fragments. "
                 "Combine overlapping source fragments into one coherent proposal where supported. "
                 "Do not repeat a heading as terminology unless it defines a meaningful product term. "
+                "When the source supplies text with no segments, use segment_index null. Treat pasted timestamps as source text. "
                 "Avoid duplicate or overlapping proposals. Preserve exact evidence; never invent facts to complete a fragment.")
         if any(claim.source_id != source_id for claim in result.claims):
             raise HTTPException(502, "AI cited an unrelated source. Review the source and retry explicitly.")

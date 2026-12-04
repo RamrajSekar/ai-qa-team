@@ -85,6 +85,39 @@ class TrainingTests(unittest.IsolatedAsyncioTestCase):
             "business_flow":{"title":title,"role":"Editor","conditions":conditions,
                              "steps":[{"action":"Click Save","expected":expected}]}})
 
+    async def test_pasted_business_flow_uses_list_order_without_requiring_expected_results(self):
+        response = await self.client.post(self.base+"/training", json={"request_id":"c"*32, "title":"Save a draft",
+            "business_flow_text":"1. Validate fields\n- Click Save\n• Open the list"})
+        self.assertEqual(response.status_code,201,response.text)
+        review = response.json()
+        self.assertEqual(review["extraction_state"],"completed")
+        approved = await self.approve(await self.save(await self.accept(review)))
+        claim = approved["claims"][0]
+        source = await self.service.record("product_knowledge_sources","P1",claim["source_id"])
+        steps = source["origin"]["business_flow"]["steps"]
+        self.assertEqual([step["action"] for step in steps],["Validate fields","Click Save","Open the list"])
+        self.assertTrue(all(step["expected"] is None for step in steps))
+        self.assertNotIn("Expected:",claim["statement"])
+        self.usage.execute.assert_not_called()
+
+    async def test_pasted_transcript_preserves_its_timestamps_as_source_text(self):
+        pasted = "[00:12] Open a draft.\nClick Save."
+        response = await self.client.post(self.base+"/training", json={"request_id":"d"*32, "title":"Walkthrough",
+            "source":{"title":"Walkthrough","kind":"recording_transcript","text":pasted}})
+        self.assertEqual(response.status_code,201,response.text)
+        review = await self.extract(response.json())
+        source = await self.service.record("product_knowledge_sources","P1",review["source_id"])
+        self.assertEqual(source["text"],pasted)
+        self.assertEqual(source["segments"],[])
+        self.assertEqual(review["proposals"][0]["claim"]["quote"],"[00:12] Open a draft.")
+        self.assertIsNone(review["proposals"][0]["claim"]["segment_index"])
+
+    def test_existing_flow_evidence_round_trips_as_notes_when_editing(self):
+        from app.models.business_flow import BusinessFlow
+        original = BusinessFlow(title="Save a draft",role="Editor",conditions="Draft is editable",
+            steps=[{"action":"Validate fields","expected":"Required fields accepted"},{"action":"Click Save","expected":None}])
+        self.assertEqual(BusinessFlow.from_notes(original.title,original.evidence().split("\n",1)[1]),original)
+
     async def test_business_flow_reuses_pending_review_and_approved_duplicate(self):
         first, second = await asyncio.gather(self.teach_flow(), self.teach_flow(title="Save draft again"))
         self.assertEqual(first.status_code, 201, first.text)

@@ -26,8 +26,10 @@ def flows_conflict(first, second):
     first_actions = Counter(action for action, _ in first_steps)
     second_actions = Counter(action for action, _ in second_steps)
     common = {action for action, count in first_actions.items() if count == second_actions[action] == 1}
-    return ([step for step in first_steps if step[0] in common]
-            != [step for step in second_steps if step[0] in common])
+    first_shared = [step for step in first_steps if step[0] in common]
+    second_shared = [step for step in second_steps if step[0] in common]
+    return any(first_action != second_action or (first_result and second_result and first_result != second_result)
+               for (first_action, first_result), (second_action, second_result) in zip(first_shared, second_shared))
 
 
 async def sourced_flows(knowledge_service, project, knowledge):
@@ -61,7 +63,7 @@ def check_steps(flow, procedure, mappings):
         if normalized(step.instruction) != normalized(approved.action):
             issues.append({"test_step": mapping.test_step, "flow_step": index,
                            "message": f"Compare the action with the approved step: {approved.action}"})
-        if normalized(step.expected) != normalized(approved.expected):
+        if approved.expected and normalized(step.expected) != normalized(approved.expected):
             issues.append({"test_step": mapping.test_step, "flow_step": index,
                            "message": f"Compare the expected result with the approved step: {approved.expected}"})
     issues.extend({"test_step": index, "message": "This test step has no matching step in the selected flow."}

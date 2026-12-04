@@ -282,6 +282,14 @@ class KnowledgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plans[0]["business_flow_check"]["status"], "checked")
         self.assertEqual(plans[0]["rule_references"], [flow_id])
 
+    def test_flow_check_does_not_compare_an_unspecified_expected_result(self):
+        from app.models.business_flow import BusinessFlow
+        from app.models.test_design import FlowStepMapping, ProcedureStep
+        from app.services.business_flows import check_steps
+        flow = BusinessFlow.from_notes("Save a draft", "- Click Save")
+        procedure = [ProcedureStep(instruction="Click Save", expected="Draft saved")]
+        self.assertEqual(check_steps(flow, procedure, [FlowStepMapping(flow_step=1,test_step=1)]),[])
+
     async def test_specification_pins_knowledge_and_rule_change_requires_review(self):
         approved = await self.approved(); analysis = await self.analysis()
         from app.models.product_knowledge import ReviewStoryAnalysis
