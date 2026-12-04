@@ -111,7 +111,6 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
       {analysis.stale&&<p className="text-sm">{approvalState==="approved"?"Approval is retained. Refresh the comparison before knowledge-aware generation.":"Inputs changed. Review the latest story."}</p>}
       <details className="space-y-3" open={!analysis.stale}><summary>{analysis.stale?"Previous findings":"Findings"} ({analysis.findings.length})</summary>
       {!!analysis.excluded_knowledge_claims?.length&&<section aria-label="Excluded knowledge rules"><h3>Excluded source rules</h3><p>Story-derived rules cannot validate the same story.</p><ul>{analysis.excluded_knowledge_claims.map(claim=><li key={claim.claim_id}><strong>{claim.statement}</strong> — {claim.reason}</li>)}</ul></section>}
-      <p>{analysis.summary}</p>
       <label className="story-analysis-filter">Finding category<select aria-label="Finding category" value={category} onChange={event => {
         setCategory(event.target.value);
         setFindingsPage(1);
@@ -127,7 +126,7 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
                 <td>{finding.severity === "blocker" ? "Blocker" : "Warning"} · {categories[finding.category] || finding.category}</td>
                 <td className="space-y-2">
                   <p>{finding.description}</p><p>{finding.question}</p>
-                  {finding.criterion_quote && <blockquote>Acceptance criterion: {finding.criterion_quote}</blockquote>}
+                  {finding.criterion_quote && <blockquote><strong>Acceptance criterion:</strong> {finding.criterion_quote}</blockquote>}
                   {finding.story_quote && <blockquote><strong>Story {finding.story_field?.replaceAll("_", " ") || "excerpt"}:</strong> {finding.story_quote}</blockquote>}
                   {finding.knowledge_claim_id && analysis.knowledge_version_id && <Link className="underline" href={`/projects/${projectId}/knowledge#claim-${analysis.knowledge_version_id}-${finding.knowledge_claim_id}`}>Inspect linked knowledge rule</Link>}
                 </td>
