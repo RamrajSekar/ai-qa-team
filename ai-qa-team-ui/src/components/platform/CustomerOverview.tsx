@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Eye, Mail, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
+import { Activity, Eye, Mail, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
+import ManagedAIUsageDialog from "./ManagedAIUsageDialog";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
 import { apiFetch } from "@/utils/api";
@@ -123,9 +124,9 @@ function CustomerDetails({ accountName, subscription, ownerEmail }: {
   </div>;
 }
 
-function CustomerRow({ customer, canManageAccess, ownAccount, onChangeAccess, deletionReady, onDelete }: {
+function CustomerRow({ customer, canManageAccess, ownAccount, onChangeAccess, deletionReady, onDelete, onViewUsage }: {
   customer: PlatformCustomer; canManageAccess: boolean; ownAccount: boolean; onChangeAccess: () => void;
-  deletionReady: boolean; onDelete: () => void;
+  deletionReady: boolean; onDelete: () => void; onViewUsage: (trigger: HTMLButtonElement) => void;
 }) {
   const { subscription, owner } = customer;
   const accountName = customer.name || "Unnamed account";
@@ -163,6 +164,8 @@ function CustomerRow({ customer, canManageAccess, ownAccount, onChangeAccess, de
       <div className={styles.actions}>
         <CustomerDetails accountName={accountName} subscription={subscription} ownerEmail={owner?.email} />
         {canManageAccess && <>
+          <button type="button" className={styles.iconButton} aria-label="View AI usage" title="View AI usage"
+            onClick={event => onViewUsage(event.currentTarget)}><Activity size={17} aria-hidden="true" /></button>
           <button type="button" className={styles.iconButton} aria-label={accessLabel} aria-disabled={!!accessUnavailable}
             title={accessUnavailable || accessLabel}
             onClick={accessUnavailable ? undefined : onChangeAccess}>
@@ -251,6 +254,8 @@ export default function CustomerOverview() {
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [target, setTarget] = useState<PlatformCustomer | null>(null);
+  const [usageTarget, setUsageTarget] = useState<PlatformCustomer | null>(null);
+  const usageTrigger = useRef<HTMLButtonElement>(null);
   const [deletionTarget, setDeletionTarget] = useState<PlatformCustomer | null>(null);
   const [actionError, setActionError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -332,7 +337,8 @@ export default function CustomerOverview() {
               <th scope="col" key={column} className={column === "Active users" ? styles.userCount : undefined}>{column}</th>)}</tr></thead>
             <tbody>{result.items.map(customer => <CustomerRow key={customer.account_id} customer={customer} canManageAccess={canManageAccess}
               ownAccount={customer.account_id === user?.account_id} onChangeAccess={() => { setActionError(""); setTarget(customer); }}
-              deletionReady={!!result.deletion_ready} onDelete={() => setDeletionTarget(customer)} />)}</tbody>
+              deletionReady={!!result.deletion_ready} onDelete={() => setDeletionTarget(customer)}
+              onViewUsage={trigger => { usageTrigger.current = trigger; setUsageTarget(customer); }} />)}</tbody>
           </table>
         </div> : <p className="workspace-empty">No customer accounts match this filter.</p>}
       {(cursors.length > 0 || result?.next_cursor) && <nav className="flex flex-wrap items-center gap-3" aria-label="Customer pages">
@@ -360,6 +366,10 @@ export default function CustomerOverview() {
         </button>
       </div>
     </WorkspaceDialog>
+    {canManageAccess && usageTarget && <ManagedAIUsageDialog customer={usageTarget} onClose={() => {
+      setUsageTarget(null);
+      requestAnimationFrame(() => usageTrigger.current?.focus());
+    }} />}
     {deletionTarget && <CustomerDeletionDialog customer={deletionTarget} onClose={() => setDeletionTarget(null)}
       onDeleted={() => { setDeletionTarget(null); setCursors([]); refresh(); }} />}
   </section>;

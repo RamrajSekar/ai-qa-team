@@ -54,6 +54,7 @@ async def init_indexes():
         ("project_id", 1), ("user_id", 1), ("operation_type", 1), ("started_at", -1)
     ])
     add("ai_usage_records", [("billing_owner", 1), ("billing_period_start", 1)])
+    add("ai_usage_records", [("billing_owner", 1), ("ai_mode", 1), ("started_at", -1), ("usage_id", -1)])
     add("ai_usage_records", [("account_id", 1), ("billing_period_start", 1)])
     add("account_usage_notice_dismissals", [("account_id", 1), ("user_id", 1), ("notice_id", 1)])
     add("billing_checkout_operations", [("provider", 1), ("session_id", 1), ("state", 1)])

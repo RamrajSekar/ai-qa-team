@@ -31,7 +31,7 @@ class KnowledgeTestDesign:
         story = context.get("requirements_story", story)
         result = await self.knowledge.ai(AIOperation.SCENARIO_DESIGN, project, user,
             {"story": story, "approved_context": context, "requested_count": count, "complexity": complexity}, ScenarioIntents,
-            "scenario_design_v1")
+            "scenario_design_v1", story_id=story["story_id"])
         items = result.scenarios[:count]
         if len({item.title.strip().lower() for item in items}) != len(items):
             raise HTTPException(502, "AI returned duplicate scenario intents. No scenarios were saved.")
@@ -58,7 +58,8 @@ class KnowledgeTestDesign:
                 "scenario_id", "title", "description", "purpose", "role", "coverage_type", "preconditions",
                 "expected_outcome", "acceptance_criteria_refs", "rule_references")},
              "approved_context": context, "requested_count": count, "complexity": complexity}, DesignedTestCases,
-            "test_design_v1", task_instructions="Match the requested complexity within the approved scenario and requirements. "
+            "test_design_v1", story_id=scenario["story_id"], scenario_id=scenario["scenario_id"],
+            task_instructions="Match the requested complexity within the approved scenario and requirements. "
                 "Basic covers a focused check; Medium combines relevant conditions; Advanced covers multi-step or edge conditions only when supported. "
                 "Never invent behavior, data constraints or expectations to increase complexity. Return fewer distinct cases when the approved scope is limited.")
         items = result.testcases[:count]

@@ -227,6 +227,8 @@ class AIUsageService:
                 started_at: datetime, reservation: dict) -> dict:
         return {
             "usage_id": usage_id, "project_id": project_id, "user_id": user_id, "user_email": email,
+            **({"story_id": request.story_id} if context.mode == "MANAGED" and request.story_id else {}),
+            **({"scenario_id": request.scenario_id} if context.mode == "MANAGED" and request.scenario_id else {}),
             "billing_owner": billing_owner, "operation_type": policy.operation.value, "ai_mode": context.mode,
             **({"account_id": billing_owner, "billing_scope": "ACCOUNT"} if billing_owner.startswith("ACC_") and "@" not in billing_owner else {"billing_scope": "USER"}),
             "provider_id": context.provider_id, "model": context.model, "credits_reserved": reservation["units"],
