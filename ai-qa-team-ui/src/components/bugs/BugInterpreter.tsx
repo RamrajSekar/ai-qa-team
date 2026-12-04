@@ -39,15 +39,18 @@ export default function BugInterpreter({ projectId }: { projectId: string }) {
   async function interpret() {
     if (!bugText.trim()) { setError("Paste a bug report or steps to reproduce first."); return; }
     setLoading(true); setError(null);
-    const response = await apiFetch(`/projects/${encodeURIComponent(projectId)}/bugs/interpret`, {
-      method: "POST", body: JSON.stringify({ bug_text: bugText }),
-    });
-    if (response.ok) setResult(response.data as BugInterpretResponse);
-    else {
+    try {
+      const response = await apiFetch(`/projects/${encodeURIComponent(projectId)}/bugs/interpret`, {
+        method: "POST", body: JSON.stringify({ bug_text: bugText }), aiProgress: "Interpreting bug report…",
+      });
+      if (response.ok) { setResult(response.data as BugInterpretResponse); return; }
       const detail = response.data?.detail;
       setError(detail?.message || (typeof detail === "string" ? detail : "The bug could not be interpreted. Try again."));
+    } catch {
+      setError("The bug report could not be interpreted. Check the connection and try again.");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }
 
   const intent = result?.test_intent;

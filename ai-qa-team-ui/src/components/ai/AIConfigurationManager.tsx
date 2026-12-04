@@ -80,7 +80,10 @@ export default function AIConfigurationManager({ projectId, onBusyChange }: { pr
   async function act(path: string, method: "POST" | "PUT", success: string) {
     setBusy(true); setMessage(null);
     try {
-      const response = await apiFetch(`/projects/${projectId}/ai/configuration${path}`, { method, body: JSON.stringify(payload()) });
+      const response = await apiFetch(`/projects/${projectId}/ai/configuration${path}`, {
+        method, body: JSON.stringify(payload()),
+        aiProgress: method === "POST" ? "Testing AI connection…" : "Validating AI configuration…",
+      });
       if (response.ok) {
         setMessage(success);
         if (method === "PUT") {

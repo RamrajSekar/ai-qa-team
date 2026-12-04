@@ -17,6 +17,27 @@ test('current table hides history, shows name/topic and permits discarding a sta
  assert.equal(versions.length,1);assert.equal(reviews[0].state,'rejected');
 });
 
+test('Teach extraction uses the shared page-level AI progress indicator',async t=>{
+ const {page,context}=await fixture(browser,t);
+ let release;
+ const held=new Promise(resolve=>{release=resolve;});
+ t.after(release);
+ await context.route(url=>url.pathname.endsWith('/extract'),async route=>{
+  if(route.request().method()==='POST')await held;
+  return route.fallback();
+ });
+ await page.goto(base+'/projects/P1/knowledge');
+ await page.getByLabel('Training title',{exact:true}).fill('Pending extraction');
+ await page.getByLabel('What should your QA Agent know?',{exact:true}).fill('Rule one.');
+ await page.getByRole('button',{name:'Teach agent',exact:true}).click();
+ const progress=page.getByRole('progressbar',{name:'AI request progress'});
+ await progress.waitFor();
+ await page.getByText('Extracting knowledge…',{exact:true}).waitFor();
+ release();
+ await progress.waitFor({state:'hidden'});
+ await page.getByRole('row',{name:'Proposal 1',exact:true}).waitFor();
+});
+
 test('autosave keeps focus and edits typed while the previous save is in flight',async t=>{
  const f=await fixture(browser,t);const {page,context,reviews}=f;
  await page.goto(base+'/projects/P1/knowledge');await teach(page,'Typing review','Rule four.');

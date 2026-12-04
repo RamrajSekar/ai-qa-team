@@ -28,10 +28,48 @@ test('a late Ask response cannot repopulate the fresh tab or trigger a retry',as
  });
  await page.goto(base+'/projects/P1/knowledge');await page.getByRole('tab',{name:'Ask',exact:true}).click();
  await page.getByLabel('Your question',{exact:true}).fill('Which rule applies?');await page.getByRole('button',{name:'Ask',exact:true}).click();await entered;
+ const progress=page.getByRole('progressbar',{name:'AI request progress'});
+ await progress.waitFor();
+ await page.getByText('Looking up approved knowledge…',{exact:true}).waitFor();
  await page.getByRole('tab',{name:'Approved',exact:true}).click();await page.getByRole('tab',{name:'Ask',exact:true}).click();
  const received=page.waitForResponse(response=>response.url().endsWith('/ask'));release();await received;
+ await progress.waitFor({state:'hidden'});
  assert.equal(await page.getByLabel('Your question',{exact:true}).inputValue(),'');
  assert.equal(await page.getByRole('region',{name:'Knowledge answer'}).count(),0);assert.equal(attempts,1);
+});
+
+test('the shared progress indicator remains visible while a second AI request is pending',async t=>{
+ const {page,context}=await fixture(browser,t,{ask:true});
+ let releaseAsk,releaseExtract,notifyExtract;
+ const heldAsk=new Promise(resolve=>{releaseAsk=resolve;});
+ const heldExtract=new Promise(resolve=>{releaseExtract=resolve;});
+ const extractionStarted=new Promise(resolve=>{notifyExtract=resolve;});
+ t.after(()=>{releaseAsk();releaseExtract();});
+ await context.route(url=>url.pathname.endsWith('/ask'),async route=>{
+  if(route.request().method()==='POST')await heldAsk;
+  return route.fallback();
+ });
+ await context.route(url=>url.pathname.endsWith('/extract'),async route=>{
+  if(route.request().method()==='POST'){notifyExtract();await heldExtract;}
+  return route.fallback();
+ });
+ await page.goto(base+'/projects/P1/knowledge');
+ await page.getByRole('tab',{name:'Ask',exact:true}).click();
+ await page.getByLabel('Your question',{exact:true}).fill('Which rule applies?');
+ await page.getByRole('button',{name:'Ask',exact:true}).click();
+ const progress=page.getByRole('progressbar',{name:'AI request progress'});
+ await page.getByText('Looking up approved knowledge…',{exact:true}).waitFor();
+ await page.getByRole('tab',{name:'Teach',exact:true}).click();
+ await page.getByLabel('Training title',{exact:true}).fill('Pending extraction');
+ await page.getByLabel('What should your QA Agent know?',{exact:true}).fill('Rule one.');
+ await page.getByRole('button',{name:'Teach agent',exact:true}).click();
+ await extractionStarted;
+ assert.equal(await progress.count(),1);
+ releaseAsk();
+ await page.getByText('Extracting knowledge…',{exact:true}).waitFor();
+ assert.equal(await progress.isVisible(),true);
+ releaseExtract();
+ await progress.waitFor({state:'hidden'});
 });
 
 test('Ask is gated and never sends a question on navigation',async t=>{

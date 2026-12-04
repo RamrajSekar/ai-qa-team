@@ -13,10 +13,9 @@ interface Props {
   scenario: Scenario | null;
   onClose: () => void;
   onApproved: (scenario: Scenario) => void;
-  onGeneratingChange: (generating: boolean) => void;
 }
 
-export default function ScenarioViewer({ open, scenario, onClose, onApproved, onGeneratingChange }: Props) {
+export default function ScenarioViewer({ open, scenario, onClose, onApproved }: Props) {
   const { enabled } = useFeatures();
   const [complexity, setComplexity] = useState<GenerationComplexity>("basic");
   const [request, setRequest] = useState<"POST" | "PUT" | null>(null);
@@ -28,10 +27,9 @@ export default function ScenarioViewer({ open, scenario, onClose, onApproved, on
 
   async function perform(path: string, method: "POST" | "PUT", onSuccess: (data: unknown) => void) {
     setRequest(method);
-    if (method === "POST") onGeneratingChange(true);
     setError("");
     try {
-      const response = await apiFetch(path, { method });
+      const response = await apiFetch(path, { method, aiProgress: method === "POST" ? "Generating test cases…" : undefined });
       if (!response.ok) {
         throw new Error(typeof response.data?.detail === "string" ? response.data.detail : "The request was rejected.");
       }
@@ -40,7 +38,6 @@ export default function ScenarioViewer({ open, scenario, onClose, onApproved, on
       setError(failure instanceof Error ? failure.message : "Could not complete the request.");
     } finally {
       setRequest(null);
-      if (method === "POST") onGeneratingChange(false);
     }
   }
 

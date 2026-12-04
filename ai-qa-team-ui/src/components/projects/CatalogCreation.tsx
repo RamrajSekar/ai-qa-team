@@ -10,9 +10,8 @@ import ComplexitySelect, { type GenerationComplexity } from "./ComplexitySelect"
 
 interface Source { id: string; title: string; description?:string; acceptance_criteria?:string }
 
-export default function CatalogCreation({ kind, projectId, onSaved, onGeneratingChange }: {
+export default function CatalogCreation({ kind, projectId, onSaved }: {
   kind: "scenarios" | "testcases"; projectId: string; onSaved: () => Promise<void>;
-  onGeneratingChange: (generating: boolean) => void;
 }) {
   const { enabled } = useFeatures();
   const knowledgeEnabled=kind==="scenarios"&&enabled("product_knowledge","story_analysis");
@@ -65,7 +64,6 @@ export default function CatalogCreation({ kind, projectId, onSaved, onGenerating
 
   async function generate() {
     setOperation("generation");
-    onGeneratingChange(true);
     setError("");
     setMessage("");
     try {
@@ -73,13 +71,14 @@ export default function CatalogCreation({ kind, projectId, onSaved, onGenerating
       const path = kind === "scenarios"
         ? `/scenarios/generate-from-story?story_id=${encodeURIComponent(source)}&count=${count}&complexity=${complexity}&request_id=${requestId}${knowledgeEnabled?"&approved_story=true":""}`
         : `/testcases/generate?scenario_id=${encodeURIComponent(source)}&project_id=${encodeURIComponent(projectId)}&count=${count}&complexity=${complexity}&request_id=${requestId}`;
-      const response = await apiFetch(path, { method: "POST" });
+      const response = await apiFetch(path, { method: "POST",
+        aiProgress: kind === "scenarios" ? "Generating scenarios…" : "Generating test cases…" });
       if (!response.ok) throw new Error(typeof response.data?.detail === "string" ? response.data.detail : response.data?.detail?.message || "Generation could not be completed.");
       if (kind === "scenarios" && !response.data?.scenarios?.length) throw new Error("No scenarios were generated. Check the story’s acceptance criteria.");
       setMessage(kind === "scenarios" ? response.data.summary?.message || `${response.data.scenarios.length} scenarios generated.` : `${Array.isArray(response.data) ? response.data.length : 0} detailed test cases generated. Review before approval.`);
       await onSaved();
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Generation could not be completed."); }
-    finally { setOperation(null); onGeneratingChange(false); }
+    finally { setOperation(null); }
   }
 
   return <div className="design-create space-y-3">

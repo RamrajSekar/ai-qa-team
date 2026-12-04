@@ -123,10 +123,6 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
   const [reviewCase, setReviewCase] = useState<CatalogCase | null>(null);
   const [summaries, setSummaries] = useState<Record<string, ResultSummary> | null>(null);
   const [summaryError, setSummaryError] = useState("");
-  const [catalogGenerating, setCatalogGenerating] = useState(false);
-  const [viewerGenerating, setViewerGenerating] = useState(false);
-  const generationMessage = viewerGenerating || (catalogGenerating && kind === "testcases")
-    ? "Generating test cases…" : catalogGenerating ? "Generating scenarios…" : null;
   const manualEnabled = kind === "testcases" && enabled("manual_test_results");
   const automationEnabled = enabled("automation_execution_ui");
   const loadSummaries = useCallback(async (rows: CatalogCase[], signal?: AbortSignal) => {
@@ -221,14 +217,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
         <div><p className="workspace-eyebrow">Test design</p><h1>{title}</h1><p className="workspace-description">{kind === "scenarios" ? "Review scenario coverage before designing test cases." : "Review, approve and export test cases."}</p></div>
         {kind!=="scenarios"&&<Link className="workspace-button" href={`${projectPath}/stories`}>Open stories to create or generate</Link>}
       </div>
-      <CatalogCreation key={projectId} kind={kind} projectId={projectId} onSaved={async () => { await load(); }}
-        onGeneratingChange={setCatalogGenerating} />
-      <div role="status" className="pointer-events-none fixed inset-0 z-[60] grid place-items-center">
-        {generationMessage && <div className="workspace-card w-64 max-w-[90vw] space-y-3 p-4 text-center shadow-lg">
-          <p className="font-semibold">{generationMessage}</p>
-          <progress className="block h-2 w-full accent-[var(--ws-accent)]" aria-label="AI generation progress" />
-        </div>}
-      </div>
+      <CatalogCreation key={projectId} kind={kind} projectId={projectId} onSaved={async () => { await load(); }} />
       {!loading && !error && <DesignStats items={[{ label: "On this page", value: count }, { label: kind === "scenarios" ? "Approved coverage" : "With expected results", value: kind === "scenarios" ? scenarios.filter(item => item.approved).length : cases.filter(item => item.assertions?.length || item.steps?.some(step => step.expected?.trim())).length }, { label: "Matching records", value: visibleCount }]} />}
       <DesignToolbar query={query} onQuery={setQuery} placeholder={`Search ${title.toLowerCase()} on this page`}>
         <label>Status<select aria-label="Status" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="all">All statuses</option>
@@ -308,7 +297,6 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       {editingCase && <TestCaseEditor testcase={editingCase} projectId={projectId}
         onClose={() => setEditingCase(null)} onSaved={async () => { setEditingCase(null); await load(); }} />}
       <ScenarioViewer key={selected?.scenario_id || "closed"} open={!!selected} scenario={selected}
-        onGeneratingChange={setViewerGenerating}
         onClose={() => setSelected(null)} onApproved={scenario => {
           setSelected(scenario);
           setScenarios(rows => rows.map(row => row.scenario_id === scenario.scenario_id ? scenario : row));

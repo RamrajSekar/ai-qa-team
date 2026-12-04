@@ -1,8 +1,8 @@
 import { apiFetch } from "@/utils/api";
 import type { BusinessFlowDraft } from "./BusinessFlowFields";
 
-export async function knowledgeRequest<T>(path: string, body?: unknown): Promise<T> {
-  const response = await apiFetch(path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+export async function knowledgeRequest<T>(path: string, body?: unknown, aiProgress?: string): Promise<T> {
+  const response = await apiFetch(path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body), aiProgress });
   if (!response.ok) {
     const detail = response.data?.detail;
     throw new Error(typeof detail === "string" ? detail : detail?.message || `Request rejected (HTTP ${response.status}).`);

@@ -122,7 +122,7 @@ for(const entry of ['scenarios','testcases','scenario viewer'])test(`${entry} us
  }
  const generate=page.getByRole('button',{name:scenario?'Generate scenarios with AI':'Generate test case',exact:true});
  await generate.click();
- const progress=page.getByRole('progressbar',{name:'AI generation progress'});
+ const progress=page.getByRole('progressbar',{name:'AI request progress'});
  await progress.waitFor();
  assert.equal(await progress.getAttribute('value'),null);
  assert.equal(await generate.isDisabled(),true);

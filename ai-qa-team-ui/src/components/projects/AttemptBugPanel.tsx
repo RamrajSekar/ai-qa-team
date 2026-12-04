@@ -42,7 +42,7 @@ export default function AttemptBugPanel({ projectId, runId, compact = false }: {
   async function draftAI() {
     setBusy(true); setError(""); setMessage(""); setCopyNotice(""); setReviewed(false);
     try {
-      const response = await apiFetch(`${base}/bug-draft-ai`, { method: "POST" });
+      const response = await apiFetch(`${base}/bug-draft-ai`, { method: "POST", aiProgress: "Drafting bug report…" });
       if (!response.ok) throw new Error(typeof response.data?.detail === "string" ? response.data.detail : response.data?.detail?.message || "AI drafting was not confirmed. Use manual drafting; do not automatically retry.");
       setDraft(current => ({ ...response.data.draft, environment: current?.environment || response.data.draft.environment || "" })); setProposal(response.data.proposal_id);
     } catch (failure) { setError(failure instanceof Error ? failure.message : "AI drafting unavailable. Manual drafting remains available."); }

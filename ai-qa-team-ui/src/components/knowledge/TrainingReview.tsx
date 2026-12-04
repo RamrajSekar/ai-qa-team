@@ -122,7 +122,7 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
       {session.extraction_state !== "running" && <button className="workspace-button" disabled={saving} onClick={() => {
         const uncertain = session.extraction_state === "uncertain";
         if (uncertain && !window.confirm("Retry extraction? The previous request may already have been charged. This explicit retry may use another AI request.")) return;
-        void perform(() => knowledgeRequest(path + "/extract", { retry_uncertain: uncertain, expected_attempt: session.attempt }));
+        void perform(() => knowledgeRequest(path + "/extract", { retry_uncertain: uncertain, expected_attempt: session.attempt }, "Extracting knowledge…"));
       }}>{session.extraction_state === "uncertain" ? "Retry extraction explicitly" : "Start extraction"}</button>}
     </>}
     {session.mode === "removal" && <div>

@@ -125,14 +125,14 @@ function QAAgentWorkspace({projectId}:{projectId:string}) {
           const review=await knowledgeRequest<TrainingSession>(base+"/training",{request_id:requestKey.current,title,mode:"training",source:{title,kind,text:kind==="document"?text:"",segments:kind==="document"?[]:[{start_seconds:start,end_seconds:end,text}]}});
           choose(review);
           // Only this intentional submission starts extraction. Mount/refresh never does.
-          try{choose(await knowledgeRequest<TrainingSession>(base+"/training/"+review.review_id+"/extract",{}));setText("");setTitle("");requestKey.current=null;}
+          try{choose(await knowledgeRequest<TrainingSession>(base+"/training/"+review.review_id+"/extract",{},"Extracting knowledge…"));setText("");setTitle("");requestKey.current=null;}
           finally{await load();}
         })}>{busy?"Working…":"Teach agent"}</button>
       </fieldset><p>{kind==="business_flow" ? "The flow goes straight to review. No AI request is used." : "Uses your AI allowance. Reviews and extraction results are saved for later."}</p>
     </section>
     {storiesEnabled&&<details className="workspace-card p-5"><summary>Suggest knowledge from a story</summary><p>Story suggestions need review and cannot validate their source story.</p><label>Source story<select value={storyId} onChange={event=>setStoryId(event.target.value)}><option value="">Select a story</option>{stories.map(story=><option key={story.story_id} value={story.story_id}>{story.title}</option>)}</select></label><button className="workspace-button" disabled={!ready||busy||reviewPending||!storyId} onClick={()=>void act(async()=>{
       const review=await knowledgeRequest<TrainingSession>(base+"/training",{request_id:crypto.randomUUID().replaceAll("-",""),title:"Knowledge from story",mode:"training",story_id:storyId});choose(review);
-      try{choose(await knowledgeRequest(base+"/training/"+review.review_id+"/extract",{}));}finally{await load();}
+      try{choose(await knowledgeRequest(base+"/training/"+review.review_id+"/extract",{},"Extracting knowledge…"));}finally{await load();}
     })}>Suggest knowledge from story</button></details>}
     </div><div id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden={tab!=="review"}><section className="workspace-card p-5 space-y-3" aria-label="Saved training reviews">
       {pendingReviews.length ? <>
