@@ -30,7 +30,7 @@ async function setup(t,role='ADMIN',missingDetail=false){
  if(missingDetail){analysis.status='reviewed';analysis.reviewed_by_name='Alice';analysis.findings[0].category='missing_detail';analysis.resolutions=[{finding_id:'F1',decision:'clarified',rationale:'Navigation is separate.'}];}
  await f.page.goto(base+'/projects/P1/stories/ST1');
  if(missingDetail)await f.page.getByRole('button',{name:'Add knowledge',exact:true}).waitFor();
- else await f.page.getByLabel('Conflict decision 1',{exact:true}).waitFor();
+ else await f.page.getByRole('table', {name:'Knowledge conflicts'}).getByLabel('Conflict decision 1',{exact:true}).waitFor();
  return {...f,reviews,calls};
 }
 test('admin compares changes then approves once; refresh does not repeat a write',async t=>{
@@ -73,9 +73,14 @@ test('future approval retains an explicit activation step',async t=>{
  assert.equal(reviews[0].status,'completed');
 });
 
-test('approved story uses direct Add and Update knowledge without the old decision form',async t=>{
- const {page,reviews}=await setup(t,'ADMIN',true);
+test('approved story uses direct Add or Update knowledge without the old decision form',async t=>{
+ const {page,context,reviews}=await setup(t,'ADMIN',true);
  await page.getByRole('button',{name:'Add knowledge',exact:true}).waitFor();
+ await context.route(url=>url.pathname.endsWith('/stories/ST1/knowledge-proposals'),route=>route.fulfill({
+  headers:{'access-control-allow-origin':base,'access-control-allow-credentials':'true'},
+  json:{version_id:'b'.repeat(32),pending_review_id:null,rules:[{claim_id:'K1',statement:'Signup is visible.'}]},
+ }));
+ await page.reload();
  await page.getByRole('button',{name:'Update knowledge',exact:true}).waitFor();
  assert.equal(await page.getByLabel('Conflict decision 1',{exact:true}).count(),0);
  assert.equal(reviews.length,0);

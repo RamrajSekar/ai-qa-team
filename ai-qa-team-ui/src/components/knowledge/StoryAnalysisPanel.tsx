@@ -20,17 +20,19 @@ interface Analysis {
   resolutions?: { finding_id: string; decision: "clarified" | "dismissed"; rationale: string }[];
 }
 interface ManualReadiness {story:{title:string;description:string|null;acceptance_criteria:string|null;out_of_scope:string|null};snapshot_digest:string;blocked:boolean;approval:Analysis["story_approval"]|null}
+type Decision = "clarified" | "dismissed";
+type ResolutionDraft = { decision: Decision | ""; rationale: string };
+const categories: Record<string, string> = {gap:"Coverage gap", ambiguity:"Ambiguity", missing_detail:"Missing detail", knowledge_conflict:"Knowledge conflict"};
 export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: string; storyId: string }) {
   const { projects } = useProjects();
   const canReview = projects.find(item => item.project_id === projectId)?.current_user_role === "ADMIN";
   const [mode,setMode]=useState<"story_only"|"knowledge_aware">("story_only");
   const [category, setCategory] = useState("all");
   const [loaded, setLoaded] = useState(false);
-  const categories: Record<string,string> = {gap:"Coverage gap",ambiguity:"Ambiguity",missing_detail:"Missing detail",knowledge_conflict:"Knowledge conflict"};
   const base = `/projects/${encodeURIComponent(projectId)}/knowledge/stories/${encodeURIComponent(storyId)}`;
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [storyApproval,setStoryApproval]=useState<{name:string;reviewId:string}|null>(null);
-  const [resolutions, setResolutions] = useState<Record<string, { decision: "clarified" | "dismissed"; rationale: string }>>({});
+  const [resolutions, setResolutions] = useState<Record<string, ResolutionDraft>>({});
   const [manual,setManual]=useState<ManualReadiness|null>(null);
   const [manualOpen,setManualOpen]=useState(false);
   const [confirmed,setConfirmed]=useState(false);
@@ -53,7 +55,9 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
     setBusy(true); setError("");
     try {
       await knowledgeRequest(base + (review ? `/analysis/${analysis?.analysis_id}/review` : `/analyze?analysis_mode=${mode}`), review ? {
-        resolutions: Object.entries(resolutions).filter(([, value]) => value.rationale.trim()).map(([finding_id, value]) => ({ finding_id, ...value })),
+        resolutions: Object.entries(resolutions).flatMap(([finding_id, { decision, rationale }]) => decision ? [
+          { finding_id, decision, rationale: decision === "clarified" ? rationale.trim() : "" },
+        ] : []),
       } : {});
       await load();
       window.dispatchEvent(new Event("story-analysis-updated"));
@@ -63,11 +67,19 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
   const approvalState=analysis?.story_approval?.state || manual?.approval?.state || (storyApproval?"approved":analysis?.status==="reviewed"&&!analysis.stale?"approved":analysis?.stale?"needs_review":"in_review");
   const manualBasis=analysis?.story_approval?.basis==="manual_review"||(!analysis&&manual?.approval?.basis==="manual_review");
   const reviewer=analysis?.story_approval?.approved_by_name||manual?.approval?.approved_by_name||storyApproval?.name||analysis?.reviewed_by_name||"Reviewer name unavailable";
+  const canResolve = canReview && analysis?.status === "needs_review" && !analysis.stale
+    && !analysis.findings.some(item => item.category === "knowledge_conflict");
+  const visibleFindings = analysis?.findings.filter(finding => (analysis.stale || finding.category !== "knowledge_conflict")
+    && (category === "all" || finding.category === category)) ?? [];
+  const hasUnresolvedFindings = analysis?.findings.some(finding => {
+    const draft = resolutions[finding.finding_id];
+    return (finding.severity === "blocker" && !draft?.decision) || (draft?.decision === "clarified" && !draft.rationale.trim());
+  });
   return <section id="story-analysis" className="workspace-card p-5 space-y-3" aria-label="Story analysis">
     <h2 className="text-xl font-semibold">Review story clarity</h2>
     <p>Find missing details, ambiguity and knowledge conflicts. Analysis uses one AI request.</p>
     <Link className="underline" href={`/projects/${projectId}/knowledge`}>Teach your QA Agent</Link>
-    <label className="block">Analysis mode<select aria-label="Analysis mode" value={mode} disabled={busy||!loaded} onChange={event=>setMode(event.target.value as "story_only"|"knowledge_aware")}><option value="story_only">Story clarity (story-only)</option><option value="knowledge_aware">Check against product knowledge</option></select></label>
+    <label className="story-analysis-filter">Analysis Mode<select aria-label="Analysis mode" value={mode} disabled={busy||!loaded} onChange={event=>setMode(event.target.value as "story_only"|"knowledge_aware")}><option value="story_only">Story clarity (story-only)</option><option value="knowledge_aware">Check against product knowledge</option></select></label>
     <div className="flex flex-wrap gap-2"><button className="workspace-button" disabled={busy} onClick={() => void perform(false)}>Analyze with AI</button>
     {canReview&&approvalState!=="approved"&&<button className="workspace-button" disabled={busy||!loaded} onClick={async()=>{
       setBusy(true);setError("");try{setManual(await knowledgeRequest<ManualReadiness>(base+"/manual-approval"));setConfirmed(false);setNote("");setManualOpen(true);}catch(e){setError(e instanceof Error?e.message:"Could not load story review.");}finally{setBusy(false);}
@@ -93,26 +105,48 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
       <details open={!analysis.stale}><summary>{analysis.stale?"Previous findings":"Findings"} ({analysis.findings.length})</summary>
       {!!analysis.excluded_knowledge_claims?.length&&<section aria-label="Excluded knowledge rules"><h3>Excluded source rules</h3><p>Story-derived rules cannot validate the same story.</p><ul>{analysis.excluded_knowledge_claims.map(claim=><li key={claim.claim_id}><strong>{claim.statement}</strong> — {claim.reason}</li>)}</ul></section>}
       <p>{analysis.summary}</p>
-      <label>Finding category<select aria-label="Finding category" value={category} onChange={event => setCategory(event.target.value)}><option value="all">All findings</option>{Object.entries(categories).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      {!analysis.findings.length && <p>No findings proposed. Explicit review is still required.</p>}
-      {analysis.findings.filter(finding => (analysis.stale || finding.category !== "knowledge_conflict") && (category === "all" || finding.category === category)).map(finding => <div className="border rounded p-3 space-y-2" key={finding.finding_id}>
-        <p><strong>{finding.severity === "blocker" ? "Blocker" : "Warning"} · {categories[finding.category] || finding.category}</strong>: {finding.description}</p><p>{finding.question}</p>
-        {finding.criterion_quote && <blockquote>Acceptance criterion: {finding.criterion_quote}</blockquote>}
-        {finding.story_quote && <blockquote>Story {finding.story_field?.replaceAll("_"," ") || "excerpt"}: {finding.story_quote}</blockquote>}
-        {finding.knowledge_claim_id && analysis.knowledge_version_id && <Link className="underline" href={`/projects/${projectId}/knowledge#claim-${analysis.knowledge_version_id}-${finding.knowledge_claim_id}`}>Inspect linked knowledge rule</Link>}
-        {canReview && analysis.status !== "reviewed" && !analysis.stale && !analysis.findings.some(item => item.category === "knowledge_conflict") && <>
-          <label className="block">Decision <select value={resolutions[finding.finding_id]?.decision || "clarified"}
-            onChange={event => setResolutions(items => ({ ...items, [finding.finding_id]: {
-              rationale: items[finding.finding_id]?.rationale || "", decision: event.target.value as "clarified" | "dismissed",
-            } }))}><option value="clarified">Clarified</option><option value="dismissed">Dismissed with rationale</option></select></label>
-          <label className="block">Clarification or rationale<textarea className="border rounded w-full" maxLength={2000}
-            value={resolutions[finding.finding_id]?.rationale || ""} onChange={event => setResolutions(items => ({ ...items,
-              [finding.finding_id]: { decision: items[finding.finding_id]?.decision || "clarified", rationale: event.target.value },
-            }))} /></label>
-        </>}
-        {analysis.resolutions?.find(item => item.finding_id === finding.finding_id)?.rationale && <p>Reviewed: {analysis.resolutions.find(item => item.finding_id === finding.finding_id)?.rationale}</p>}
-      </div>)}
-      {canReview && analysis.status !== "reviewed" && !analysis.stale && !analysis.findings.some(item => item.category === "knowledge_conflict") && <button className="workspace-button" disabled={busy || analysis.findings.some(item => item.severity === "blocker" && !resolutions[item.finding_id]?.rationale.trim())}
+      <label className="story-analysis-filter">Finding category<select aria-label="Finding category" value={category} onChange={event => setCategory(event.target.value)}><option value="all">All findings</option>{Object.entries(categories).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      {!visibleFindings.length ? <p>{!analysis.findings.length ? "No findings proposed. Explicit review is still required." : "No findings to show in this table."}</p>
+        : <div className="design-table workspace-table-scroll" role="region" aria-label="Story analysis findings" tabIndex={0}>
+          <table aria-label="Findings">
+            <thead><tr><th scope="col">Category</th><th scope="col">Finding</th><th scope="col">Decision</th></tr></thead>
+            <tbody>{visibleFindings.map(finding => {
+              const draft = resolutions[finding.finding_id];
+              const reviewed = analysis.resolutions?.find(item => item.finding_id === finding.finding_id);
+              return <tr key={finding.finding_id}>
+                <td><strong>{finding.severity === "blocker" ? "Blocker" : "Warning"} · {categories[finding.category] || finding.category}</strong></td>
+                <td className="min-w-56 space-y-2">
+                  <p>{finding.description}</p><p>{finding.question}</p>
+                  {finding.criterion_quote && <blockquote>Acceptance criterion: {finding.criterion_quote}</blockquote>}
+                  {finding.story_quote && <blockquote>Story {finding.story_field?.replaceAll("_", " ") || "excerpt"}: {finding.story_quote}</blockquote>}
+                  {finding.knowledge_claim_id && analysis.knowledge_version_id && <Link className="underline" href={`/projects/${projectId}/knowledge#claim-${analysis.knowledge_version_id}-${finding.knowledge_claim_id}`}>Inspect linked knowledge rule</Link>}
+                </td>
+                <td className="min-w-52 space-y-2">
+                  {canResolve ? <>
+                    <select aria-label="Decision" value={draft?.decision || ""} disabled={busy}
+                      onChange={event => {
+                        const decision = event.target.value as ResolutionDraft["decision"];
+                        setResolutions(items => ({ ...items, [finding.finding_id]: { decision, rationale: items[finding.finding_id]?.rationale || "" } }));
+                      }}>
+                      <option value="">Choose a decision</option><option value="clarified">Clarified</option><option value="dismissed">Dismissed</option>
+                    </select>
+                    {draft?.decision === "clarified" && <label className="block">Clarification <span className="text-red-600" aria-hidden="true">*</span>
+                      <textarea aria-label="Clarification" className="block w-full" maxLength={2000} required disabled={busy} value={draft.rationale}
+                        onChange={event => {
+                          const rationale = event.target.value;
+                          setResolutions(items => ({ ...items, [finding.finding_id]: { decision: "clarified", rationale } }));
+                        }} />
+                    </label>}
+                  </> : reviewed ? <>
+                    <p>{reviewed.decision === "clarified" ? "Clarified" : "Dismissed"}</p>
+                    {reviewed.rationale && <p>Reviewed: {reviewed.rationale}</p>}
+                  </> : "—"}
+                </td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>}
+      {canResolve && <button className="workspace-button" disabled={busy || hasUnresolvedFindings}
         onClick={() => void perform(true)}>Approve analysis review (project admin)</button>}
       </details>
       <StoryKnowledgeReview key={analysis.analysis_id} projectId={projectId} storyId={storyId} analysis={analysis} admin={canReview} storyApproved={approvalState==="approved"}

@@ -85,7 +85,13 @@ class StoryAnalysisResult(Contract):
 class FindingResolution(Contract):
     finding_id: Identifier
     decision: Literal["clarified", "dismissed"]
-    rationale: str = Field(min_length=1, max_length=2000)
+    rationale: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def require_clarification(self):
+        if self.decision == "clarified" and not self.rationale.strip():
+            raise ValueError("Enter a clarification for each clarified finding.")
+        return self
 
 
 class ReviewStoryAnalysis(Contract):

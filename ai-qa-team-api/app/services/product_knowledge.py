@@ -438,11 +438,13 @@ class ProductKnowledge:
                 raise HTTPException(409, "Reviewed analysis is immutable. Run a new analysis for corrections.")
             return self.public(document)
         findings = {item["finding_id"]: item for item in document["findings"]}
+        if any(item["category"] == "knowledge_conflict" for item in findings.values()):
+            raise HTTPException(422, "Review knowledge conflicts separately before approving the story.")
         resolutions = {item.finding_id: item for item in payload.resolutions}
         required = {key for key, item in findings.items() if item["severity"] == "blocker"}
         if (len(resolutions) != len(payload.resolutions) or not required.issubset(resolutions)
-                or set(resolutions) - set(findings) or any(not item.rationale.strip() for item in payload.resolutions)):
-            raise HTTPException(422, "Resolve each blocker with an explicit clarification or dismissal rationale.")
+                or set(resolutions) - set(findings)):
+            raise HTTPException(422, "Choose Clarified or Dismissed for each blocker.")
         updated = await self.db["story_analyses"].find_one_and_update(
             {"project_id": project, "_id": analysis_id, "status": "needs_review"},
             {"$set": {"status": "reviewed", "resolutions": [item.model_dump() for item in payload.resolutions],

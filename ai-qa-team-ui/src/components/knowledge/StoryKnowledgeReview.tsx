@@ -68,15 +68,17 @@ export default function StoryKnowledgeReview({ projectId, storyId, analysis, adm
       <p className="text-sm text-slate-600">Decide whether the story changes the product or needs correction. Only a Project Admin can approve knowledge changes.</p></div>
     {lastApproved?.approver && <p className="text-sm text-emerald-700">Last knowledge change approved by {lastApproved.approver.approved_by_name} · {lastApproved.target_release}</p>}
     {!!targets.length && !analysis.stale && <fieldset disabled={busy} className="space-y-4">
-      {targets.map((finding, index) => {
+      <div className="design-table workspace-table-scroll" role="region" aria-label="Knowledge conflict review" tabIndex={0}>
+      <table aria-label="Knowledge conflicts">
+        <thead><tr><th scope="col">Conflict</th><th scope="col">Current knowledge</th><th scope="col">Story requirement</th><th scope="col">Decision</th></tr></thead>
+        <tbody>{targets.map((finding, index) => {
         const current = decision(finding);
         const rule = data?.rules.find(r => r.claim_id === finding.knowledge_claim_id);
-        return <article key={finding.finding_id} className="rounded-lg border p-4 space-y-3">
-          <p className="font-medium">{finding.description}</p>
-          {conflicts.length>0&&<div className="grid gap-3 md:grid-cols-2">
-            <div className="rounded bg-slate-50 p-3"><p className="text-xs font-semibold uppercase text-slate-500">Current knowledge</p><p>{rule?.statement || "Load the current rule before review."}</p></div>
-            <div className="rounded bg-violet-50 p-3"><p className="text-xs font-semibold uppercase text-violet-700">Story requirement</p><p>{finding.criterion_quote || "See the story requirements above."}</p></div>
-          </div>}
+        return <tr key={finding.finding_id}>
+          <th scope="row" className="min-w-36 text-left">{finding.description}</th>
+          <td className="min-w-36">{rule?.statement || "Load the current rule before review."}</td>
+          <td className="min-w-36">{finding.criterion_quote || "See the story requirements above."}</td>
+          <td className="min-w-60 space-y-2">
           <label className="block">Decision<select className="border rounded w-full p-2" aria-label={`Conflict decision ${index + 1}`} value={current.decision}
             onChange={e => edit(finding, { decision: e.target.value as Decision["decision"] })}>
             <option value="intentional_change">Intentional product change</option><option value="correct_story">Correct the story</option><option value="needs_clarification">Needs clarification</option>
@@ -92,8 +94,11 @@ export default function StoryKnowledgeReview({ projectId, storyId, analysis, adm
           </>}
           <label className="block">Reason<textarea className="border rounded w-full p-2" aria-label={`Change reason ${index + 1}`} maxLength={2000} value={current.rationale}
             onChange={e => edit(finding, { rationale: e.target.value })} /></label>
-        </article>;
-      })}
+          </td>
+        </tr>;
+      })}</tbody>
+      </table>
+      </div>
       {blockers.map((finding, index) => <label className="block" key={finding.finding_id}>{finding.description}
         <textarea className="border rounded w-full p-2" aria-label={`Other blocker answer ${index + 1}`} maxLength={2000} value={answers[finding.finding_id] || ""}
           onChange={e => setAnswers(values => ({ ...values, [finding.finding_id]: e.target.value }))} /></label>)}
