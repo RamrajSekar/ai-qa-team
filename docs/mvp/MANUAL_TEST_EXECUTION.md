@@ -15,9 +15,13 @@ creation with Release/Cycle notes. This is manual testing, not browser automatio
    availability is a pointer summary; the service rechecks eligibility on creation.
 4. Select up to 10 approved cases on the current catalog page → Create Test
    Execution → enter a title and Release/Cycle details. Only Manual mode is exposed.
-5. Test Execution pins every approved version and its specification. For each case,
-   Record result collects actual observations and a manual verdict. Passed requires
-   every approved step expectation and assertion to be explicitly confirmed.
+5. Test Execution pins every approved version and its specification. Record a
+   result for each step, then enter the actual observations. Blocked takes
+   precedence over Fail. Passed requires Pass on every step and explicit
+   confirmation of any additional approved expectations. Mark skipped steps
+   Not run. An incomplete test without a failed or blocked step can be saved
+   explicitly as Needs review or Cancelled. Older attempts retain their original
+   case-level verdict and any existing verified expectations.
 6. Completed means all selected cases have terminal results; it does not mean Passed.
    Refresh/reopen retains the manifest, per-case results and historical versions.
    A new execution is required to retest a completed case. Standalone attempt APIs
@@ -59,6 +63,9 @@ not completion of the knowledge-trained Test Design release gates.
   Cycle, selected approved versions, mode and optional environment metadata.
 - `test_results`: append-only final attempts, separate from approved designs and
   every existing execution/worker store. Legacy raw history remains unchanged.
+  New manual reports include an ordered `step_results` list aligned to the
+  pinned procedure. The API validates the count, verdict and verified
+  expectations. Clients may omit the list for legacy case-level reporting.
 - Deterministic Mongo `_id` protects execution submission and per-case completion.
   Matching repeats return the original; conflicting reuse rejects. A grouped case
   has one final record, even if another client uses a different request key.

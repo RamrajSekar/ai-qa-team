@@ -3,11 +3,13 @@ const {test,before,after}=require('node:test');const assert=require('node:assert
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');const {mkdirSync}=require('node:fs');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3123';let browser;
 before(async()=>{browser=await chromium.launch({channel:'msedge',headless:true});});after(async()=>browser?.close());
-async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="failed",automation=false}={}){
+async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="failed",automation=false,openExecution=false}={}){
  const context=await browser.newContext({colorScheme:"light"});t.after(()=>context.close());await context.addCookies([{name:'access_token',value:'synthetic-only',url:base}]);
  const cases=[{testcase_id:'TC1',project_id:'P1',scenario_id:'SC1',title:'Save a draft',status:'draft',created_by:'fixture@example.test',steps:[{action:'Click Save',expected:'Draft saved'}]},{testcase_id:'TC2',project_id:'P1',scenario_id:'SC1',title:'Reject missing name',status:'draft',steps:[{action:'Save blank',expected:'Name required'}]}];
- const approved=id=>({version_id:(id==='TC1'?'a':'b').repeat(32),case:{title:cases.find(x=>x.testcase_id===id).title,procedure:[{instruction:'Click Save',expected:'Draft saved'}],assertions:['Draft saved appears']},expectations:[{id:'step:0',text:'Draft saved'},{id:'assertion:0',text:'Draft saved appears'}]});
- let manifest=failedExecution?{title:'Release 2 regression',release_cycle:'Release 2 / Cycle A',mode:'manual',cases:[{testcase_id:'TC1',specification:{version_id:'a'.repeat(32),case:approved('TC1').case}}]}:null;
+ const procedure=[{instruction:'Click Save',expected:'Draft saved'}];
+ if(openExecution)procedure.push({instruction:'Open saved orders',expected:'Orders opened'},{instruction:'Read the list',expected:'Draft visible'});
+ const approved=id=>({version_id:(id==='TC1'?'a':'b').repeat(32),case:{title:cases.find(x=>x.testcase_id===id).title,procedure,assertions:['Draft saved appears']},expectations:[...procedure.map((step,index)=>({id:`step:${index}`,text:step.expected})),{id:'assertion:0',text:'Draft saved appears'}]});
+ let manifest=failedExecution||openExecution?{title:'Release 2 regression',release_cycle:'Release 2 / Cycle A',mode:'manual',cases:[{testcase_id:'TC1',specification:{version_id:'a'.repeat(32),case:approved('TC1').case}}]}:null;
  const results=failedExecution?[{run_id:'f'.repeat(32),execution_id:'e'.repeat(32),testcase_id:'TC1',verdict:resultVerdict,actual_result:'Confirmation absent',mode:'manual',lifecycle:'completed',recorded_at:'2026-11-13',specification:{version_id:'a'.repeat(32),case:approved('TC1').case}}]:[];const calls=[];const bugs=[];
  const bugDraft={title:'Failure: Save a draft',summary:'Reported confirmation absent',steps:['Click Save'],expected_result:'Draft saved',actual_result:'Confirmation absent',context:'Release 2',missing_information:['Severity not supplied']};
  await context.route('http://feature-api.test/**',async route=>{
@@ -41,10 +43,59 @@ test('select approved cases, create Release/Cycle execution, record and retain s
  const{page,calls,results}=await fixture(t);await page.goto(base+'/projects/P1/testcases');await page.getByRole('button',{name:'Save a draft',exact:true}).waitFor();
  assert.equal(await page.getByRole('columnheader',{name:'Latest automated result'}).count(),0);assert.equal(await page.getByRole('link',{name:'Visual Runner Lab',exact:true}).count(),0);assert.equal(calls.filter(x=>x.path.includes('visual-specifications')).length,0);
  const approved=page.locator('.design-badge').filter({hasText:/^Approved$/}).first();await approved.waitFor();assert.equal(await approved.evaluate(el=>getComputedStyle(el).color),'rgb(22, 101, 52)');await page.getByLabel('Select TC1',{exact:true}).check();await page.getByLabel('Select TC2',{exact:true}).check();await shot(page,'cases-table');await page.getByRole('button',{name:'Create Test Execution',exact:true}).click();await page.getByLabel('Execution title').fill('Release 2 regression');await page.getByLabel('Release / Cycle details').fill('Release 2 / Cycle A');await page.getByRole('button',{name:'Create manual execution'}).click();
- await page.getByRole('heading',{name:'Release 2 regression'}).waitFor();const rows=page.getByRole('region',{name:'Execution cases'}).getByRole('row');await rows.nth(1).getByRole('button',{name:'Record result',exact:true}).click();let dialog=page.getByRole('dialog');await dialog.getByLabel('Actual result',{exact:true}).fill('Draft saved appeared');await dialog.getByLabel('Result',{exact:true}).selectOption('passed');assert.equal(await dialog.getByRole('button',{name:'Save result'}).isEnabled(),false);await dialog.getByRole('status').filter({hasText:'Confirm all expectations (0/2 checked).'}).waitFor();await dialog.getByRole('button',{name:'Select all expectations',exact:true}).click();assert.equal(await dialog.getByRole('button',{name:'Save result',exact:true}).isEnabled(),true);await dialog.getByRole('button',{name:'Clear all',exact:true}).click();assert.equal(await dialog.getByRole('button',{name:'Save result',exact:true}).isDisabled(),true);await dialog.getByRole('button',{name:'Select all expectations',exact:true}).click();await dialog.getByRole('checkbox').first().uncheck();assert.equal(await dialog.getByRole('button',{name:'Save result',exact:true}).isDisabled(),true);await dialog.getByRole('status').filter({hasText:'Confirm all expectations (1/2 checked).'}).waitFor();await dialog.getByRole('button',{name:'Select all expectations',exact:true}).click();await dialog.getByRole('button',{name:'Save result'}).click();await dialog.getByRole('status').filter({hasText:'Manual result saved'}).waitFor();await dialog.getByRole('button',{name:'Close',exact:true}).click();
- await rows.nth(1).getByText(/^passed$/i).waitFor();assert.equal(await rows.nth(1).getByRole('button',{name:'Create bug',exact:true}).count(),0);assert.equal(await rows.nth(2).getByRole('button',{name:'Create bug',exact:true}).count(),0);await rows.nth(2).getByRole('button',{name:'Record result',exact:true}).click();dialog=page.getByRole('dialog');await dialog.getByLabel('Actual result',{exact:true}).fill('Required-field message absent');await dialog.getByLabel('Result',{exact:true}).selectOption('failed');await dialog.getByRole('button',{name:'Save result'}).click();await dialog.getByRole('status').filter({hasText:'Manual result saved'}).waitFor();await dialog.getByRole('button',{name:'Close',exact:true}).click();
+ await page.getByRole('heading',{name:'Release 2 regression'}).waitFor();
+ const rows=page.getByRole('region',{name:'Execution cases'}).getByRole('row');
+ await rows.nth(1).getByRole('button',{name:'Record result',exact:true}).click();
+ const dialog=page.getByRole('dialog');
+ const save=dialog.getByRole('button',{name:'Save result',exact:true});
+ await dialog.getByLabel('Actual result',{exact:true}).fill('Draft saved appeared');
+ await dialog.getByRole('button',{name:'Pass all',exact:true}).click();
+ assert.equal(await dialog.getByLabel('Result for step 1').inputValue(),'passed');
+ assert.equal(await save.isDisabled(),true);
+ await dialog.getByRole('checkbox',{name:'Draft saved appears',exact:true}).check();
+ assert.equal(await save.isEnabled(),true);
+ await dialog.getByRole('button',{name:'Clear all',exact:true}).click();
+ assert.equal(await dialog.getByLabel('Result for step 1').inputValue(),'');
+ assert.equal(await save.isDisabled(),true);
+ await dialog.getByRole('button',{name:'Pass all',exact:true}).click();
+ await dialog.getByRole('checkbox',{name:'Draft saved appears',exact:true}).check();
+ await save.click();
+ await dialog.getByRole('status').filter({hasText:'Manual result saved'}).waitFor();
+ await dialog.getByRole('button',{name:'Close',exact:true}).click();
+ await rows.nth(1).getByText(/^passed$/i).waitFor();
+ assert.equal(await rows.nth(1).getByRole('button',{name:'Create bug',exact:true}).count(),0);
+ assert.equal(await rows.nth(2).getByRole('button',{name:'Create bug',exact:true}).count(),0);
+ await rows.nth(2).getByRole('button',{name:'Record result',exact:true}).click();
+ await dialog.getByLabel('Actual result',{exact:true}).fill('Required-field message absent');
+ await dialog.getByRole('button',{name:'Fail all',exact:true}).click();
+ assert.equal(await dialog.getByLabel('Result for step 1').inputValue(),'failed');
+ await save.click();
+ await dialog.getByRole('status').filter({hasText:'Manual result saved'}).waitFor();
+ await dialog.getByRole('button',{name:'Close',exact:true}).click();
  await page.getByText('2/2 case results recorded',{exact:false}).waitFor();await page.getByRole('columnheader',{name:'Executed By',exact:true}).waitFor();assert.equal(await page.getByRole('cell',{name:'Fixture Tester',exact:true}).count(),2);const completed=page.locator('.design-badge').filter({hasText:/^completed$/i});assert.equal(await completed.evaluate(el=>getComputedStyle(el).color),'rgb(22, 101, 52)');assert.equal(results.length,2);const outcomeBadges=page.getByRole('region',{name:'Execution cases'}).locator('.design-badge');assert.equal(await outcomeBadges.filter({hasText:/^passed$/i}).evaluate(el=>getComputedStyle(el).color),'rgb(22, 101, 52)');assert.equal(await outcomeBadges.filter({hasText:/^failed$/i}).evaluate(el=>getComputedStyle(el).color),'rgb(185, 28, 28)');await page.getByRole('columnheader',{name:'Result',exact:true}).waitFor();assert.equal(await page.getByRole('columnheader',{name:'Manual verdict',exact:true}).count(),0);assert.equal(await page.getByText('a'.repeat(32),{exact:true}).count(),0);await page.reload();await page.getByText('Required-field message absent',{exact:true}).waitFor();await shot(page,'execution-results');await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await shot(page,'execution-mobile');await page.goto(base+'/projects/P1/testcases');const executionLink=page.getByRole('link',{name:'Execution for TC1'}).first();await executionLink.waitFor();assert.equal(await executionLink.textContent(),'View');assert.ok((await executionLink.getAttribute('href')).endsWith('execution='+'e'.repeat(32)));const manualCell=page.getByRole('row').filter({hasText:'Save a draft'}).getByRole('cell').nth(4);assert.equal((await manualCell.innerText()).includes('Version'),false);await executionLink.click();await page.getByRole('heading',{name:'Release 2 regression'}).waitFor();await page.getByRole('link',{name:'All manual executions',exact:true}).click();await page.getByText('2/2 recorded',{exact:true}).waitFor();await page.getByText('Passed: 1',{exact:true}).waitFor();await page.getByText('Failed: 1',{exact:true}).waitFor();await page.getByText('Not run: 0',{exact:true}).waitFor();
  assert.equal(calls.filter(x=>/approved-visual|visual-specifications|\/execute|\/visual-lab/.test(x.path)).length,0);
+});
+test('a blocked step overrides a failed step and history retains the steps marked Not run',async t=>{
+ const {page,results}=await fixture(t,{openExecution:true});
+ await page.goto(base+'/projects/P1/test-execution?execution='+'e'.repeat(32));
+ await page.getByRole('button',{name:'Record result',exact:true}).click();
+ const dialog=page.getByRole('dialog');
+ await dialog.getByLabel('Result for step 1').selectOption('failed');
+ await dialog.getByLabel('Result for step 2').selectOption('blocked');
+ await dialog.getByLabel('Actual result',{exact:true}).fill('Could not open saved orders.');
+ assert.equal(await dialog.getByRole('button',{name:'Save result',exact:true}).isDisabled(),true);
+ await dialog.getByLabel('Result for step 3').selectOption('not_run');
+ await dialog.getByRole('status').filter({hasText:/Overall result.*Blocked/i}).waitFor();
+ await dialog.getByRole('button',{name:'Save result',exact:true}).click();
+ await dialog.getByRole('status').filter({hasText:'Manual result saved'}).waitFor();
+ assert.equal(results[0].verdict,'blocked');
+ assert.deepEqual(results[0].step_results,['failed','blocked','not_run']);
+ await dialog.getByRole('button',{name:'Close',exact:true}).click();
+ await page.reload();
+ await page.getByRole('button',{name:'View result',exact:true}).click();
+ await dialog.locator('.manual-attempt summary').click();
+ await dialog.getByText('Read the list — Expected: Draft visible',{exact:false}).waitFor();
+ await dialog.getByRole('listitem').filter({hasText:'Read the list'}).getByText('Not run',{exact:false}).waitFor();
 });
 test('Test Cases removes standalone result entry and retains execution creation',async t=>{
  const{page,calls}=await fixture(t);await page.goto(base+'/projects/P1/testcases');await page.getByRole('button',{name:'Review test case'}).first().waitFor();

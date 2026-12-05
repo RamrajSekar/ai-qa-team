@@ -15,6 +15,26 @@ def expectations(case):
         + [{"id": f"assertion:{i}", "text": text} for i, text in enumerate(case.get("assertions", [])) if text.strip()])
 
 
+def validate_step_results(step_results, case, verdict, verified_steps):
+    procedure = case["procedure"]
+    if len(step_results) != len(procedure):
+        raise HTTPException(422, "Record one result for every step in the pinned test case.")
+    if "blocked" in step_results:
+        derived = "blocked"
+    elif "failed" in step_results:
+        derived = "failed"
+    elif all(result == "passed" for result in step_results):
+        derived = "passed"
+    else:
+        derived = None
+    if (derived and verdict != derived) or (derived is None and verdict not in ("needs_review", "cancelled")):
+        raise HTTPException(422, "The overall result must match the recorded step results.")
+    passed_expectations = {f"step:{index}" for index, step in enumerate(procedure)
+                           if step["expected"].strip() and step_results[index] == "passed"}
+    if verified_steps != passed_expectations:
+        raise HTTPException(422, "Confirm the approved expectations for the steps marked Pass.")
+
+
 class TestResults:
     def __init__(self, database):
         self.db = database
@@ -147,7 +167,10 @@ class TestResults:
         await self.case_exists(project, case)
         # _id makes duplicate submission safe even after source changes or a lost response.
         key = digest(["manual-execution-case-v1", project, payload.execution_id, case]) if payload.execution_id else digest(["manual-result-v1", project, case, actor, payload.idempotency_key])
-        fingerprint = digest(payload.model_dump(exclude={"idempotency_key"}) if payload.execution_id else payload.model_dump())
+        excluded = {"idempotency_key"} if payload.execution_id else set()
+        if payload.step_results is None:
+            excluded.add("step_results")
+        fingerprint = digest(payload.model_dump(exclude=excluded))
         existing = await self.db["test_results"].find_one({"_id": key, "project_id": project, "testcase_id": case})
         if existing:
             if existing["request_digest"] != fingerprint: raise HTTPException(409, "This save key was used with different content.")
@@ -170,6 +193,9 @@ class TestResults:
         verified = set(payload.verified_expectation_ids)
         if len(verified) != len(payload.verified_expectation_ids) or not verified.issubset(required):
             raise HTTPException(422, "Select only the approved expectations, once each.")
+        if payload.step_results is not None:
+            validate_step_results(payload.step_results, version["case"], payload.verdict,
+                                  {key for key in verified if key.startswith("step:")})
         if payload.verdict == "passed" and (not required or verified != required):
             raise HTTPException(422, "Confirm every approved expectation before reporting Passed.")
         environment = execution["manifest"]["environment"] if execution else await self.environment(project, payload.environment_id)
@@ -177,8 +203,10 @@ class TestResults:
             raise HTTPException(409, "The execution environment is pinned and cannot be replaced.")
         result = TestResult(run_id=uuid4().hex, execution_id=payload.execution_id, project_id=project, testcase_id=case, mode="manual", adapter="human-report-v1",
             lifecycle="cancelled" if payload.verdict == "cancelled" else "completed", verdict=payload.verdict, actual_result=actual,
-            verified_expectation_ids=payload.verified_expectation_ids, specification=spec, environment=environment,
-            executor_id=actor, executor_display_name=actor_name[:240] if actor_name else None, recorded_at=datetime.now(timezone.utc).isoformat()).model_dump()
+            verified_expectation_ids=payload.verified_expectation_ids, step_results=payload.step_results,
+            specification=spec, environment=environment, executor_id=actor, executor_display_name=actor_name[:240] if actor_name else None,
+            recorded_at=datetime.now(timezone.utc).isoformat()).model_dump(
+                exclude={"step_results"} if payload.step_results is None else set())
         try:
             await self.db["test_results"].insert_one({"_id": key, "request_digest": fingerprint, **result})
         except DuplicateKeyError:
