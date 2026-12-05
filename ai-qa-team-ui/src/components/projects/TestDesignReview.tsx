@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { apiFetch } from "@/utils/api";
 import type { CatalogCase } from "./ProjectTestCatalog";
 
@@ -23,25 +22,8 @@ type ReviewProps = { testcase: CatalogCase; projectId: string; canApprove: boole
 
 export default function TestDesignReview({ testcase, projectId, canApprove, onApproved }: ReviewProps) {
   const [open, setOpen] = useState(false);
-  const flowCheck = testcase.business_flow_check;
   return <details className="border rounded p-3" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="cursor-pointer font-medium">Review &amp; approve test case</summary>
-    {open && flowCheck && <section className="space-y-2 py-3" aria-label="Business flow check">
-      <h3 className="font-semibold">Business flow check</h3>
-      {flowCheck.status === "not_checked" ? <p>No approved business flow was matched.{" "}
-        <Link className="underline" href={`/projects/${encodeURIComponent(projectId)}/knowledge?source=business_flow`}>Add a business flow in Teach</Link>
-      </p> : <>
-        <p>{flowCheck.status === "checked" ? "Generated steps match the approved flow." : "Review the differences in the generated steps."}</p>
-        <p>{[flowCheck.title, flowCheck.role, flowCheck.conditions].filter(Boolean).join(" · ")}</p>
-        {flowCheck.expected_results_complete === false && <p>Some expected results are missing from this flow. Review them against the story or other approved rules.</p>}
-        {flowCheck.issues.length > 0 && <ul className="list-disc pl-5">
-          {flowCheck.issues.map((issue, index) => <li key={index}>
-            {[issue.test_step && `Test step ${issue.test_step}`, issue.flow_step && `Flow step ${issue.flow_step}`].filter(Boolean).join(" · ")}
-            {(issue.test_step || issue.flow_step) ? " — " : ""}{issue.message}
-          </li>)}
-        </ul>}
-      </>}
-    </section>}
     {open && <ReviewForm testcase={testcase} projectId={projectId} canApprove={canApprove} onApproved={onApproved} />}
   </details>;
 }
