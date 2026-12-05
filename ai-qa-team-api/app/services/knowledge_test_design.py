@@ -8,6 +8,13 @@ from app.services.business_flows import check_steps, sourced_flows
 from app.utils.feature_flags import require_features
 
 
+CRITERIA_REFERENCE_INSTRUCTIONS = (
+    "For acceptance_criteria_refs, choose IDs from acceptance_criteria_options. "
+    "The server expands those IDs to exact approved excerpts. "
+    "Cite only criteria that support the draft. Never paraphrase or invent a citation. "
+)
+
+
 class KnowledgeTestDesign:
     def __init__(self, database, usage=None):
         self.knowledge = ProductKnowledge(database, usage)
@@ -21,6 +28,25 @@ class KnowledgeTestDesign:
         if set(item.rule_references) - rules:
             raise HTTPException(502, "Generated expectations cited an unavailable approved rule.")
 
+    @staticmethod
+    def criteria_options(story):
+        excerpts = [line.strip() for line in (story.get("acceptance_criteria") or "").splitlines() if line.strip()]
+        return {f"criterion:{index}": excerpt for index, excerpt in enumerate(excerpts, 1)}
+
+    def resolve_generated_references(self, item, story, knowledge, options):
+        criteria = story.get("acceptance_criteria") or ""
+        references = []
+        for reference in item.acceptance_criteria_refs:
+            reference = reference.strip()
+            excerpt = options.get(reference)
+            if excerpt is None and reference and not reference.startswith("criterion:"):
+                excerpt = reference if reference in criteria else self.knowledge.source_excerpt(reference, criteria)
+            if not excerpt:
+                raise HTTPException(502, "AI returned an unsupported acceptance-criteria citation. No drafts were saved.")
+            references.append(excerpt)
+        item.acceptance_criteria_refs = list(dict.fromkeys(references))
+        self.references(item, story, knowledge)
+
     async def scenarios(self, project, user, story, count, complexity, requirements_context_id=None, approved_story=False):
         require_features("product_knowledge", "story_analysis", "scenario_generation")
         story = await self.knowledge.story(project, story["story_id"])
@@ -31,14 +57,16 @@ class KnowledgeTestDesign:
         else:
             context = await self.knowledge.generation_context(project, story["story_id"], requirements_context_id)
         story = context.get("requirements_story", story)
+        options = self.criteria_options(story)
         result = await self.knowledge.ai(AIOperation.SCENARIO_DESIGN, project, user,
-            {"story": story, "approved_context": context, "requested_count": count, "complexity": complexity}, ScenarioIntents,
-            "scenario_design_v1", story_id=story["story_id"])
+            {"story": story, "approved_context": context, "acceptance_criteria_options": options,
+             "requested_count": count, "complexity": complexity}, ScenarioIntents,
+            "scenario_design_v1", story_id=story["story_id"], task_instructions=CRITERIA_REFERENCE_INSTRUCTIONS)
         items = result.scenarios[:count]
         if len({item.title.strip().lower() for item in items}) != len(items):
             raise HTTPException(502, "AI returned duplicate scenario intents. No scenarios were saved.")
         for item in items:
-            self.references(item, story, context["knowledge"])
+            self.resolve_generated_references(item, story, context["knowledge"], options)
         if approved_story:
             await ApprovedStoryContext(self.knowledge.db).resolve(project,story["story_id"],context["requirements_context_id"])
         return [item.model_dump() for item in items], context
@@ -55,16 +83,17 @@ class KnowledgeTestDesign:
             raise HTTPException(409, "Scenario knowledge or analysis changed. Review a successor scenario before test design.")
         story = await self.knowledge.story(project, scenario["story_id"])
         story = context.get("requirements_story", story)
+        options = self.criteria_options(story)
         flows = await sourced_flows(self.knowledge, project, context["knowledge"])
         scenario_flows = set(scenario.get("rule_references") or []) & flows.keys()
         result = await self.knowledge.ai(AIOperation.TEST_DESIGN, project, user,
             {"story": story, "scenario": {key: scenario.get(key) for key in (
                 "scenario_id", "title", "description", "purpose", "role", "coverage_type", "preconditions",
                 "expected_outcome", "acceptance_criteria_refs", "rule_references")},
-             "approved_context": context, "requested_count": count, "complexity": complexity,
+             "approved_context": context, "acceptance_criteria_options": options, "requested_count": count, "complexity": complexity,
              "approved_business_flows": {key: flow.model_dump() for key, flow in flows.items()}}, DesignedTestCases,
             "test_design_v1", story_id=scenario["story_id"], scenario_id=scenario["scenario_id"],
-            task_instructions="Match the requested complexity within the approved scenario and requirements. "
+            task_instructions=CRITERIA_REFERENCE_INSTRUCTIONS + "Match the requested complexity within the approved scenario and requirements. "
                 "Basic covers a focused check; Medium combines relevant conditions; Advanced covers multi-step or edge conditions only when supported. "
                 "Never invent behavior, data constraints or expectations to increase complexity. Return fewer distinct cases when the approved scope is limited. "
                 "When an approved business flow matches the scenario's role, conditions, and outcome, select its ID in business_flow_claim_id. "
@@ -79,7 +108,7 @@ class KnowledgeTestDesign:
             raise HTTPException(502, "AI returned duplicate test cases. No drafts were saved.")
         plans = []
         for item in items:
-            self.references(item, story, context["knowledge"])
+            self.resolve_generated_references(item, story, context["knowledge"], options)
             selected_flow = item.business_flow_claim_id
             if (selected_flow and selected_flow not in flows) or (item.business_flow_steps and not selected_flow):
                 raise HTTPException(502, "Generated steps cited an unavailable approved business flow. No drafts were saved.")

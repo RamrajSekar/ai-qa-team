@@ -118,12 +118,13 @@ class ApprovedStoryTests(unittest.IsolatedAsyncioTestCase):
         self.usage.execute.return_value=SimpleNamespace(text=json.dumps({'scenarios':[intent]}))
         scenarios,context=await design.scenarios('P1',self.user,{'story_id':'ST1'},1,'basic',approved_story=True)
         scenario={**scenarios[0], 'scenario_id':'SC1','story_id':'ST1','approved':True,'knowledge_version_id':context['knowledge']['version_id'],'story_analysis_id':context['analysis']['analysis_id'], 'requirements_context_id':context['requirements_context_id'],'requirements_context_digest':context['requirements_context_digest']}
-        case={'title':'Save draft details','purpose':'Check save','role':None,'preconditions':['Draft is open'],'public_data':[],'procedure':[{'instruction':'Save draft','expected':'Show Draft saved.'}],'assertions':['Show Draft saved.'],'cleanup':[],'acceptance_criteria_refs':['Show Draft saved.'],'rule_references':[]}
+        case={'title':'Save draft details','purpose':'Check save','role':None,'preconditions':['Draft is open'],'public_data':[],'procedure':[{'instruction':'Save draft','expected':'Show Draft saved.'}],'assertions':['Show Draft saved.'],'cleanup':[],'acceptance_criteria_refs':['criterion:1'],'rule_references':[]}
         self.usage.execute.return_value=SimpleNamespace(text=json.dumps({'testcases':[case]}))
         cases,inherited=await design.testcases('P1',self.user,scenario,1,complexity='advanced')
         self.assertEqual(json.loads(self.usage.execute.call_args.args[3].prompt)['complexity'],'advanced')
         self.assertEqual(inherited['requirements_context_id'],context['requirements_context_id'])
         self.assertEqual(cases[0]['preconditions'],['Draft is open'])
+        self.assertEqual(cases[0]['acceptance_criteria_refs'],['Show Draft saved.'])
         self.assertEqual(inherited['story_approval'],context['story_approval'])
 
     async def test_catalog_edit_retains_omitted_preconditions_and_saves_explicit_changes(self):
@@ -152,7 +153,7 @@ class ApprovedStoryTests(unittest.IsolatedAsyncioTestCase):
         self.db['stories'].docs[0]['created_by']=self.user['email']
         self.db['projects']=MongoCollection({'project_id':'P1'})
         sub={'plan':'free','status':'active','billing_scope':'ACCOUNT','ai_allowance_version':1,'usage':{'ai_gen_used':0,'scenarios_used':0},'limits':{'ai_gen_limit':25,'scenarios_limit':10}}
-        intent={'title':'Save draft','description':'Save behavior','purpose':'Verify save','role':None,'coverage_type':'happy_path','preconditions':[],'expected_outcome':'Show Draft saved.','acceptance_criteria_refs':['Show Draft saved.'],'rule_references':[]}
+        intent={'title':'Save draft','description':'Save behavior','purpose':'Verify save','role':None,'coverage_type':'happy_path','preconditions':[],'expected_outcome':'Show Draft saved.','acceptance_criteria_refs':['criterion:1','Show\nDraft saved.'],'rule_references':[]}
         self.usage.execute.return_value=SimpleNamespace(text=json.dumps({'scenarios':[intent]}))
         factory=lambda database:KnowledgeTestDesign(database,self.usage)
         app=FastAPI();app.include_router(scenario_routes.router)
@@ -168,8 +169,18 @@ class ApprovedStoryTests(unittest.IsolatedAsyncioTestCase):
                 scenario=response.json()['scenarios'][0]
                 self.assertEqual(scenario['design_basis'],'approved_story_only')
                 self.assertFalse(scenario['approved'])
+                self.assertEqual(scenario['acceptance_criteria_refs'],['Show Draft saved.'])
+                request=self.usage.execute.call_args.args[3]
+                self.assertEqual(json.loads(request.prompt)['acceptance_criteria_options'],{'criterion:1':'Show Draft saved.'})
                 self.assertTrue(scenario['requirements_context_id'])
                 self.assertEqual(sum(r.get('record_type')=='approved_story_generation' for r in self.db['requirement_contexts'].docs),1)
                 self.assertFalse(any(r.get('record_type') in ('approval','story_change_approval') for r in self.db['requirement_contexts'].docs))
+                for invalid_reference in ('criterion:99','The draft should be saved.'):
+                    intent['acceptance_criteria_refs']=[invalid_reference]
+                    self.usage.execute.return_value=SimpleNamespace(text=json.dumps({'scenarios':[intent]}))
+                    failed=await client.post('/scenarios/generate-from-story?story_id=ST1&count=1&approved_story=true')
+                    self.assertEqual(failed.status_code,502,failed.text)
+                    self.assertIn('No drafts were saved',failed.json()['detail'])
+                self.assertEqual(len(self.db['scenarios'].docs),1)
         finally:
             for patcher in reversed(patches):patcher.stop()
