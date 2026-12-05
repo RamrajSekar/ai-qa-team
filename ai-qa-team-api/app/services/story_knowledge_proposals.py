@@ -8,6 +8,7 @@ from app.services.knowledge_training import KnowledgeTraining, now
 from app.services.manual_story_review import ManualStoryReview
 from app.services.story_knowledge_review import StoryKnowledgeReview
 from app.services.approved_visual_run import digest
+from app.services.story_requirements import story_matches, story_snapshot
 from app.utils.feature_flags import require_features
 
 
@@ -23,15 +24,16 @@ class StoryKnowledgeProposals:
 
     async def approved_source(self, project, story_id):
         require_features("product_knowledge", "story_analysis")
-        story = await self.knowledge.story(project, story_id)
+        story_record = await self.knowledge.review_story(project, story_id)
+        story = story_snapshot(story_record)
         raw = await self.db["story_analyses"].find_one({"project_id": project, "story_id": story_id}, sort=[("created_at", -1), ("_id", -1)])
-        manual = await ManualStoryReview(self.db).current(project, story, raw)
+        manual = await ManualStoryReview(self.db).current(project, story_record, raw)
         changes = []
         if manual:
             authority = {"kind": "manual_review", **manual}
         else:
             service = StoryKnowledgeReview(self.db)
-            explicit = (await service.review_states(project, [story])).get(story_id)
+            explicit = (await service.review_states(project, [story_record])).get(story_id)
             if explicit and explicit["state"] == "approved":
                 manifest = await service.row(project, story_id, explicit["review_id"])
                 view = await service.view(manifest)
@@ -42,7 +44,7 @@ class StoryKnowledgeProposals:
                     raise HTTPException(409, "The approved story review changed. Review current inputs.")
                 authority = {"kind": "story_change", **explicit, "content_digest": manifest["content_digest"]}
                 changes = manifest["changes"]
-            elif raw and raw.get("status") == "reviewed" and raw.get("story_digest") == digest(story):
+            elif raw and raw.get("status") == "reviewed" and story_matches(raw, story_record):
                 authority = {"kind": "story_review", "analysis_id": raw["analysis_id"], "analysis_digest": digest(raw),
                     "approved_by": raw.get("reviewed_by"), "approved_by_name": raw.get("reviewed_by_name"), "approved_at": raw.get("reviewed_at")}
             else:

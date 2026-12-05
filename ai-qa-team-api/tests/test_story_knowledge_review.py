@@ -42,6 +42,7 @@ class StoryChangeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reviewed_missing_detail_can_explicitly_add_knowledge(self):
         from app.models.product_knowledge import ReviewStoryAnalysis
+        self.db["story_analyses"].docs[-1]["created_at"] = "2000-01-01"
         self.finding.update(category='missing_detail',knowledge_claim_id=None)
         self.usage.execute.return_value=SimpleNamespace(text=json.dumps({'summary':'Details','findings':[self.finding]}))
         self.analysis=await self.service.analyze('P1',self.user,'ST1',analysis_mode='story_only')

@@ -27,6 +27,7 @@ class ApprovedStoryTests(unittest.IsolatedAsyncioTestCase):
         self.usage.execute.assert_not_called()
 
     async def test_current_knowledge_review_reuses_independent_rules_and_rejects_changed_head(self):
+        self.db["story_analyses"].docs[-1]["created_at"] = "2000-01-01"
         analysis=await self.service.analyze('P1',self.user,'ST1',analysis_mode='knowledge_aware')
         await self.service.review_analysis('P1','Alice','ST1',analysis['analysis_id'],ReviewStoryAnalysis(resolutions=[]))
         self.usage.execute.reset_mock()
@@ -36,6 +37,66 @@ class ApprovedStoryTests(unittest.IsolatedAsyncioTestCase):
         draft=await self.service.create_version('P1','reviewer',KnowledgeDraft(title='New',claims=[{**self.claim,'claim_id':'K2'}]))
         await self.service.approve('P1','reviewer',draft['version_id'])
         with self.assertRaises(HTTPException):await service.resolve('P1','ST1',context['requirements_context_id'])
+        self.usage.execute.assert_not_called()
+
+    async def test_added_flow_reuses_story_approval_and_preserves_existing_context(self):
+        from app.models.business_flow import BusinessFlow
+        from app.services.business_flows import flow_claim_id
+        from app.services.knowledge_training import KnowledgeTraining
+
+        self.db["story_analyses"].docs[-1]["created_at"] = "2000-01-01"
+        self.db["knowledge_training_reviews"] = fixtures.Collection()
+        analysis = await self.service.analyze("P1", self.user, "ST1", analysis_mode="knowledge_aware")
+        await self.service.review_analysis("P1", "Alice", "ST1", analysis["analysis_id"],
+                                           ReviewStoryAnalysis(resolutions=[]))
+        self.usage.execute.reset_mock()
+        service = ApprovedStoryContext(self.db)
+        original = await service.prepare("P1", "ST1")
+        flow = BusinessFlow.from_notes("Save draft", "1. Open draft\n2. Click Save")
+        training = KnowledgeTraining(self.db, self.service)
+        review = await training.start_business_flow("P1", "Alice", flow, "a" * 32)
+        proposal = review["proposals"][0]["claim"]
+        current = await self.service.active("P1")
+        draft = await self.service.create_version("P1", "Alice", KnowledgeDraft(
+            title="Save draft", parent_version_id=current["version_id"], claims=[proposal]))
+        await self.service.approve("P1", "Alice", draft["version_id"])
+
+        self.assertFalse((await self.service.latest_analysis("P1", "ST1"))["stale"])
+        self.assertEqual((await self.service.analysis_summaries("P1", ["ST1"]))["ST1"]["story_approval"]["state"], "approved")
+        updated = await service.prepare("P1", "ST1")
+        self.assertEqual(updated["story_approval"], original["story_approval"])
+        self.assertIn(flow_claim_id(flow), [claim["claim_id"] for claim in updated["knowledge"]["claims"]])
+        self.assertFalse(updated["independent_knowledge_validation"])
+        self.assertEqual(await service.resolve("P1", "ST1", original["requirements_context_id"]), original)
+        raw = self.db["story_analyses"].docs[-1]
+        self.db["story_analyses"].docs.append({
+            **raw, "_id": "conflict", "analysis_id": "conflict", "created_at": "2100-01-01",
+            "status": "needs_review",
+            "findings": [{"finding_id": "F1", "category": "knowledge_conflict", "severity": "blocker"}],
+        })
+        with self.assertRaises(HTTPException):
+            await service.prepare("P1", "ST1")
+        self.usage.execute.assert_not_called()
+
+    async def test_formatting_edit_keeps_legacy_approval_but_requirement_edit_blocks_generation(self):
+        from unittest.mock import AsyncMock, patch
+        from app.routes import story_routes
+
+        row = self.db["stories"].docs[0]
+        self.db["story_analyses"].docs[-1].pop("story_requirements_digest")
+        row.update(_id="story", created_at="2026-11-01", created_by="reviewer@example.test", status="pending")
+        actor = {"email": row["created_by"]}
+        service = ApprovedStoryContext(self.db)
+        original = await service.prepare("P1", "ST1")
+        with patch.object(story_routes, "db", self.db), patch.object(story_routes, "require_project_member", new=AsyncMock()):
+            description = "  " + row["description"] + "  \n"
+            await story_routes.update_story("ST1", "P1", story_routes.StoryUpdate(description=description), actor)
+            formatted = await service.prepare("P1", "ST1")
+            self.assertEqual(formatted["story_approval"], original["story_approval"])
+            self.assertEqual(await service.resolve("P1", "ST1", original["requirements_context_id"]), original)
+            await story_routes.update_story("ST1", "P1", story_routes.StoryUpdate(acceptance_criteria="Reject saving."), actor)
+        with self.assertRaises(HTTPException):
+            await service.prepare("P1", "ST1")
         self.usage.execute.assert_not_called()
 
     async def test_unreviewed_foreign_and_tampered_contexts_fail_closed(self):

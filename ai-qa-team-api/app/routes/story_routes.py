@@ -5,9 +5,11 @@ from app.utils.auth_dependency import get_current_user
 from app.utils.subscription_dependency import subscription_required
 from app.services.subscription_services import get_subscription, increment_usage, decrement_usage
 from app.services.story_service import get_next_sequence
+from app.services.story_requirements import STORY_FIELDS, equivalent_baseline, requirements_digest
 from datetime import datetime, timezone
 from typing import List
 from bson import ObjectId
+from pymongo import ReturnDocument
 from app.utils.project_authorization import require_project_member
 
 
@@ -145,23 +147,25 @@ async def update_story(
 
         # Find story by sequential ID
         update_data = {k: v for k, v in payload.model_dump().items() if v is not None}
-        result = await db["stories"].update_one(
-            {
-                "story_id": story_id,
-                "project_id": project_id,
-            },
-            {"$set": update_data}
-        )
-
-        if result.matched_count == 0:
+        scope = {"story_id": story_id, "project_id": project_id}
+        if set(update_data).intersection(STORY_FIELDS):
+            existing = await db["stories"].find_one(scope)
+            if not existing:
+                raise HTTPException(404, "Story not found or access denied")
+            scope.update({key: existing.get(key) for key in STORY_FIELDS})
+            scope["review_formatting_baseline"] = existing.get("review_formatting_baseline")
+            updated_story = {**existing, **update_data}
+            update_data["review_formatting_baseline"] = (
+                equivalent_baseline(existing)
+                if requirements_digest(updated_story) == requirements_digest(existing)
+                else None
+            )
+        updated = await db["stories"].find_one_and_update(scope, {"$set": update_data},
+                                                         return_document=ReturnDocument.AFTER)
+        if updated is None:
+            if "review_formatting_baseline" in update_data:
+                raise HTTPException(409, "Story changed while saving. Reload before editing it again.")
             raise HTTPException(404, "Story not found or access denied")
-
-        updated = await db["stories"].find_one(
-            {
-                "story_id": story_id,
-                "project_id": project_id,
-            }
-        )
 
         updated["id"] = str(updated["_id"])
         updated.pop("_id", None)
