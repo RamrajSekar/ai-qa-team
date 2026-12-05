@@ -260,4 +260,3 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
     {error && <p role="alert">{error} Your saved review is retained. Use Refresh status before further actions.</p>}
   </section>;
 }
-

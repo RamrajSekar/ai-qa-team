@@ -8,6 +8,25 @@ execution or close recording-ingestion and real-provider release gates.
 The existing execution implementations, flags, data and histories remain preserved.
 No product readiness claim follows from a synthetic browser or mocked API check.
 
+## Before onboarding real users — decision recorded 2026-12-01
+
+1. Run the end-to-end Test Design pilot on the current Production setup with a
+   dedicated test account and synthetic data. Export the approved cases and pilot
+   evidence worth keeping. Keep any pilot checkout in Stripe test mode.
+2. Before onboarding real users, switch Production to fresh MongoDB and Redis.
+   Start with empty stores and keep the pilot data in the old database for the
+   rollback window. Back it up before the switch and reconcile any open Stripe
+   test subscriptions in Stripe.
+3. On the fresh setup, bootstrap and verify the platform owner, initialize Managed
+   AI spend control with the reviewed opening balance for the billing period, and
+   deploy the Production API with the new connections.
+4. Before inviting real users, confirm fresh sign-in, project creation, one Managed
+   AI request, and usage recorded in the new database. If test checkout is enabled,
+   verify that a test webhook updates the correct account in the new database.
+
+The pilot and the post-cutover smoke test are separate launch checkpoints. Track
+the remaining Test Design release gates below.
+
 | Capability | Current state and release gate |
 | --- | --- |
 | Project onboarding | Existing account/project setup; refreshed UI. Real development login/manual journey still required. |

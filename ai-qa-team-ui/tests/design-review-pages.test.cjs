@@ -97,14 +97,15 @@ test('test cases retain expected results and hide execution entry when disabled'
  await dialog.getByRole('button',{name:'Close',exact:true}).click();
  const source=page.getByRole('link',{name:'SC1',exact:true});assert.ok((await source.getAttribute('href')).endsWith('/scenarios?review=SC1'));assert.equal(await source.textContent(),'SC1');await page.getByRole('button',{name:'Add or generate test case'}).click();await page.getByLabel('Approved source scenario').selectOption('SC1');assert.equal(await page.getByRole('option',{name:/SC2/}).count(),0);await capture(page,'testcases');await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await capture(page,'testcases-mobile');
 });
-test('test case review shows generated flow differences with both step numbers',async t=>{
+test('test case review hides generated flow checks and keeps the review form',async t=>{
  const{page}=await fixture(t,{flowCheck:true});
  await page.goto(base+'/projects/P1/testcases');
  await page.getByRole('button',{name:'Review test case',exact:true}).click();
  await page.getByText('Review & approve test case',{exact:true}).click();
- const report=page.getByRole('region',{name:'Business flow check'});
- await report.getByText('Save an order · Clerk · Order is editable',{exact:true}).waitFor();
- await report.getByText('Test step 1 · Flow step 2 — Compare with the approved expected result.',{exact:true}).waitFor();
+ const dialog=page.getByRole('dialog');
+ await dialog.getByLabel('Test step 1',{exact:true}).waitFor();
+ assert.equal(await dialog.getByRole('region',{name:'Business flow check'}).count(),0);
+ assert.equal(await dialog.getByText('Compare with the approved expected result.',{exact:false}).count(),0);
 });
 for(const entry of ['scenarios','testcases','scenario viewer'])test(`${entry} uses the page-level generation progress indicator`,async t=>{
  const scenario=entry==='scenarios',viewer=entry==='scenario viewer';
