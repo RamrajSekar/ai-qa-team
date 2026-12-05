@@ -76,8 +76,8 @@ test('bulk reject permits discard without answering questions and removes pendin
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const {fixture,teach,confirmAll,saveApprove,base}=require('./qa-agent-fixture.cjs');let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL||'msedge'});});after(async()=>browser?.close());
-test('Teach shows examples without prefilled text and submits pasted business flow notes for review',async t=>{
- const {page,calls}=await fixture(browser,t);
+test('Teach shows examples and reviews manually entered flows with comparisons on the proposal',async t=>{
+ const {page,calls,reviews}=await fixture(browser,t);
  await page.goto(base+'/projects/P1/knowledge');
  const source=page.getByLabel('Training source',{exact:true});
  const notes=page.getByLabel('What should your QA Agent know?',{exact:true});
@@ -97,6 +97,26 @@ test('Teach shows examples without prefilled text and submits pasted business fl
  await page.getByRole('table',{name:'Knowledge review proposals'}).getByText('workflow',{exact:true}).waitFor();
  assert.equal(calls.filter(call=>call.path.endsWith('/extract')).length,0);
  assert.equal(calls.find(call=>call.path.endsWith('/training')&&call.method==='POST').body.business_flow_text,flow);
+
+ const row=page.getByRole('row',{name:'Proposal 1',exact:true});
+ assert.equal(await row.getByText('Source excerpt',{exact:true}).count(),0);
+ assert.equal(await row.getByText('Possible duplicate',{exact:true}).count(),0);
+ assert.equal(await row.getByRole('button',{name:'Approve proposal',exact:true}).isEnabled(),true);
+
+ reviews[0].business_flow_review.similar=[{title:'Save a record',evidence:'1. Validate optional fields\n2. Click Save',conflict:false}];
+ await page.goto(base+'/projects/P1/knowledge?review='+reviews[0].review_id);
+ await row.getByText('Possible duplicate',{exact:true}).click();
+ await row.getByText('Approved flow',{exact:true}).waitFor();
+ assert.equal(await row.getByText(/Validate optional fields/).isVisible(),true);
+ assert.equal(await row.getByRole('button',{name:'Approve proposal',exact:true}).isEnabled(),true);
+
+ reviews[0].business_flow_review.similar=[{title:'Save before validating',evidence:'1. Click Save\n2. Validate fields',conflict:true}];
+ await page.reload();
+ await row.getByText('Conflict',{exact:true}).click();
+ await row.getByText('Proposed flow',{exact:true}).waitFor();
+ assert.match(await row.getByRole('alert').innerText(),/conflicts with approved steps/);
+ assert.equal(await row.getByRole('button',{name:'Approve proposal',exact:true}).isDisabled(),true);
+ assert.equal(await row.getByRole('button',{name:'Reject',exact:true}).isEnabled(),true);
 });
 
 test('Teach sends a pasted transcript verbatim without asking for timestamps',async t=>{
@@ -110,7 +130,7 @@ test('Teach sends a pasted transcript verbatim without asking for timestamps',as
  await notes.fill(pasted);
  assert.equal(await notes.evaluate(element=>element.matches(':placeholder-shown')),false);
  await page.getByRole('button',{name:'Teach agent',exact:true}).click();
- await page.getByRole('row',{name:'Proposal 1',exact:true}).waitFor();
+ await page.getByRole('row',{name:'Proposal 1',exact:true}).getByText('Source excerpt',{exact:true}).waitFor();
  const submitted=calls.find(call=>call.path.endsWith('/training')&&call.method==='POST').body.source;
  assert.deepEqual(submitted,{title:'Recorded walkthrough',kind:'recording_transcript',text:pasted,segments:[]});
 });
@@ -200,3 +220,4 @@ test('Clarify persists a reviewer question and answer across refresh before appr
  const answerSaved=page.waitForResponse(response=>response.url().endsWith('/review')&&response.request().method()==='POST');await page.getByLabel('Clarification answer',{exact:true}).fill('The reviewer.');await answerSaved;await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();
  await confirmAll(page);await saveApprove(page);assert.equal(versions[0].clarification_answers['Who saves?'],'The reviewer.');assert.equal(calls.filter(c=>c.path.endsWith('/extract')).length,1);
 });
+
