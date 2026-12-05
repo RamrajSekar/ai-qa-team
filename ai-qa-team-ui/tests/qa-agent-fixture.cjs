@@ -76,5 +76,13 @@ async function fixture(browser, t, {role='ADMIN',empty=false,withoutCriteria=fal
 }
 async function teach(page,title,text){await page.getByRole('tab',{name:'Teach',exact:true}).click();await page.getByLabel('Training title',{exact:true}).fill(title);await page.getByLabel('What should your QA Agent know?',{exact:true}).fill(text);await page.getByRole('button',{name:'Teach agent',exact:true}).click();await page.getByRole('region',{name:'Training review',exact:true}).waitFor();await page.getByRole('row',{name:'Proposal 1',exact:true}).waitFor();}
 async function confirmAll(page){const rows=page.getByRole('row',{name:/^Proposal /});for(let i=0;i<await rows.count();i++){const saved=page.waitForResponse(response=>response.url().endsWith('/review')&&response.request().method()==='POST');await rows.nth(i).getByRole('button',{name:'Approve proposal',exact:true}).click();await saved;await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();}}
-async function saveApprove(page){await page.getByRole('button',{name:'Approve changes',exact:true}).click();await page.getByRole('tab',{name:'Approved',exact:true,selected:true}).waitFor();await page.waitForFunction(()=>!document.querySelector('#teach-agent fieldset').disabled);}
+async function saveApprove(page){
+ const proposals=page.getByRole('row',{name:/^Proposal /});
+ const approve=await proposals.count()===1
+  ? proposals.getByRole('button',{name:'Approve proposal',exact:true})
+  : page.getByRole('button',{name:'Approve changes',exact:true});
+ await approve.click();
+ await page.getByRole('tab',{name:'Approved',exact:true,selected:true}).waitFor();
+ await page.waitForFunction(()=>!document.querySelector('#teach-agent fieldset').disabled);
+}
 module.exports={fixture,teach,confirmAll,saveApprove,base};
