@@ -279,7 +279,14 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       {reviewCase && <WorkspaceDialog open title={`Review test case: ${reviewCase.title}`} onClose={() => { setReviewCase(null); void loadSummaries(cases); }} className="workspace-dialog-wide">
         <div className="design-page"><header><p className="workspace-eyebrow">{reviewCase.testcase_id} · Test design</p><h2 className="text-xl font-semibold">{reviewCase.title}</h2><p>{reviewCase.description || reviewCase.purpose}</p></header>
           <details open><summary>Steps and expected results</summary><ol className="list-decimal pl-6 space-y-2">{reviewCase.steps.map((step, i) => <li key={i}><p>{step.description || step.action}</p><p>Expected result — {step.expected || "No explicit expected result recorded"}</p></li>)}</ol></details>
-          {(reviewCase.knowledge_version_id || reviewCase.requirements_context_id) && <details><summary>Purpose, data and approved context</summary><p>Basis: {["story_only_provisional","approved_story_only"].includes(reviewCase.design_basis || "") ? "Story requirements only. Product knowledge was not used." : reviewCase.design_basis === "approved_story_with_knowledge" ? "Approved story with independent product knowledge" : reviewCase.requirements_context_id ? "Explicitly approved release requirements" : "Current approved knowledge"}</p><p>Release: {reviewCase.target_release || "Current"}</p><p>Purpose: {reviewCase.purpose}</p><p>Role: {reviewCase.role || "Not specified"}</p><p>Preconditions: {reviewCase.preconditions?.join("; ")}</p><p>Public data: {Object.entries(reviewCase.public_data || {}).map(([key, value]) => `${key}: ${value}`).join("; ")}</p><p>Assertions: {reviewCase.assertions?.join("; ")}</p><p>Cleanup: {reviewCase.cleanup?.join("; ") || "None specified"}</p><p>Acceptance criteria: {reviewCase.acceptance_criteria_refs?.join("; ")}</p><p>Rules: {reviewCase.rule_references?.join(", ")}</p><p>Knowledge version: {reviewCase.knowledge_version_id}</p></details>}
+          {(reviewCase.knowledge_version_id || reviewCase.requirements_context_id) && <details>
+            <summary>Test context</summary>
+            <p>Release: {reviewCase.target_release || "Current"}</p>
+            <p>Purpose: {reviewCase.purpose}</p>
+            <p>Role: {reviewCase.role || "Not specified"}</p>
+            <p>Preconditions: {reviewCase.preconditions?.join("; ")}</p>
+            <p>Assertions: {reviewCase.assertions?.join("; ")}</p>
+          </details>}
           {(manualEnabled || enabled("product_knowledge", "story_analysis")) && <TestDesignReview key={`${reviewCase.testcase_id}:${reviewCase.updated_at || ""}`} testcase={reviewCase} projectId={projectId} canApprove={canApprove} onApproved={() => {
             setReviewCase(null);
             setApprovalMessage("Test case approved.");
