@@ -10,6 +10,13 @@ import ComplexitySelect, { type GenerationComplexity } from "./ComplexitySelect"
 
 interface Source { id: string; title: string; description?:string; acceptance_criteria?:string }
 
+const storyReviewErrors = new Set([
+  "Review and approve the story before generating scenarios.",
+  "Review the current story context before generating scenarios.",
+  "Story changed. Review the updated story before generation.",
+  "Knowledge changed or the approved change is not active. Review the current story context.",
+]);
+
 export default function CatalogCreation({ kind, projectId, onSaved }: {
   kind: "scenarios" | "testcases"; projectId: string; onSaved: () => Promise<void>;
 }) {
@@ -28,6 +35,8 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const storyAnalysisHref = `/projects/${encodeURIComponent(projectId)}/stories/${encodeURIComponent(source)}#story-analysis`;
+  const needsStoryReview = kind === "scenarios" && source && storyReviewErrors.has(error);
 
   const loadSources=useCallback(async (page = 0, preferred="") => {
     setOpen(true);
@@ -85,13 +94,13 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
     <button className="workspace-button workspace-primary" aria-expanded={open} disabled={busy} onClick={() => void loadSources()}>Add or generate {kind === "scenarios" ? "scenario" : "test case"}</button>
     {open && <div className="design-create-body space-y-3">
       <label className="block">{kind === "scenarios" ? "Source story" : "Approved source scenario"}
-        <select aria-label={kind==="scenarios"?"Source story":"Approved source scenario"} className="border rounded p-2 ml-3" value={source} disabled={busy} onChange={event => {setSource(event.target.value);}}>
+        <select aria-label={kind==="scenarios"?"Source story":"Approved source scenario"} className="border rounded p-2 ml-3" value={source} disabled={busy} onChange={event => {setSource(event.target.value);setError("");}}>
           <option value="">Select a source</option>
           {sources.map(row => <option key={row.id} value={row.id}>{row.id} — {row.title}</option>)}
         </select>
       </label>
       {!busy && sources.length === 0 && <p>No eligible sources on this page. Add a story or approve a scenario first.</p>}
-      {kind==="scenarios"&&source&&<details><summary>Selected Story</summary><p>{sources.find(row=>row.id===source)?.description}</p><p className="whitespace-pre-wrap">{sources.find(row=>row.id===source)?.acceptance_criteria || "No acceptance criteria provided."}</p><Link className="workspace-button" href={`/projects/${projectId}/stories/${source}#story-analysis`}>Review story</Link></details>}
+      {kind==="scenarios"&&source&&<details><summary>Selected Story</summary><p>{sources.find(row=>row.id===source)?.description}</p><p className="whitespace-pre-wrap">{sources.find(row=>row.id===source)?.acceptance_criteria || "No acceptance criteria provided."}</p><Link className="workspace-button" href={storyAnalysisHref}>Review story</Link></details>}
       <div className="story-generation-bar">
       {knowledgeEnabled&&source&&<p className="text-sm">Uses the approved story and its reviewed context. Generated drafts require review.</p>}
       <div className="space-y-3">
@@ -111,7 +120,13 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
         <button disabled={busy || !more} onClick={() => void loadSources(sourcePage + 1)}>Next sources</button>
       </div>}
     </div>}
-    {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
+    {needsStoryReview ? <div className="space-y-2">
+      <div role="alert">
+        <p className="font-semibold">Story review required for {source}</p>
+        <p>Open the story to check its review status. If the knowledge comparison needs a refresh, run Check against product knowledge and review the findings before retrying.</p>
+      </div>
+      <Link className="workspace-button" href={storyAnalysisHref}>Open story analysis</Link>
+    </div> : error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     {editing && kind === "scenarios" && <ScenarioModal open storyId={source} projectId={projectId}
       onClose={() => setEditing(false)} onSaved={onSaved} />}
     {editing && kind === "testcases" && <TestCaseEditor create projectId={projectId}

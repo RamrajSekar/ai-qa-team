@@ -69,7 +69,8 @@ class KnowledgeTestDesign:
                 "Never invent behavior, data constraints or expectations to increase complexity. Return fewer distinct cases when the approved scope is limited. "
                 "When an approved business flow matches the scenario's role, conditions, and outcome, select its ID in business_flow_claim_id. "
                 "Copy the applicable ordered actions and any stated expected results as written. "
-                "When the flow omits an expected result, use only the supplied story or other approved rules for it. "
+                "Use the approved story and scenario as the authority for expected results. "
+                "If the flow disagrees with them, omit the conflicting flow and flag the gap for review without inventing behavior. "
                 "Map each copied flow step to its test procedure step "
                 "in business_flow_steps using one-based indices, and cite the flow in rule_references. "
                 "If no flow clearly applies, return null and an empty mapping. Do not force the happy path onto a negative or exception case.")

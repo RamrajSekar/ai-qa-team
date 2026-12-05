@@ -11,6 +11,7 @@ from pymongo.errors import DuplicateKeyError
 from app.models.product_knowledge import KnowledgeClaim, KnowledgeDraft
 from app.services.approved_visual_run import digest
 from app.services.product_knowledge import ProductKnowledge
+from app.services.story_requirements import requirements_digest, story_matches
 from app.utils.feature_flags import require_features
 
 
@@ -28,19 +29,21 @@ class StoryKnowledgeReview:
         """Shared list/detail approval read; no approval or analysis mutation."""
         ids=[s['story_id'] for s in stories]
         rows=await self.rows.find({'project_id':project,'story_id':{'$in':ids},'record_type':'story_knowledge_review'},
-            {'_id':1,'review_id':1,'story_id':1,'story_digest':1,'content_digest':1,'created_at':1}).sort('created_at',-1).to_list(1001)
+            {'_id':1,'review_id':1,'story_id':1,'story_digest':1,'story_requirements_digest':1,'content_digest':1,'created_at':1}).sort('created_at',-1).to_list(1001)
         if len(rows)>1000:raise HTTPException(409,'Story approval history exceeds the supported summary size.')
         keys=['story_change_approval:'+r['review_id'] for r in rows]
         receipts=await self.rows.find({'project_id':project,'_id':{'$in':keys},'record_type':'story_change_approval'}).to_list(len(keys)) if keys else []
         approved={r['_id']:r for r in receipts}
-        snapshots={s['story_id']:digest({k:s.get(k) for k in ('story_id','title','description','acceptance_criteria','out_of_scope')}) for s in stories}
+        snapshots={s['story_id']:s for s in stories}
         selected={}
         for row in rows:
             receipt=approved.get('story_change_approval:'+row['review_id'])
             if not receipt:continue
             if receipt.get('content_digest')!=row['content_digest']:raise HTTPException(409,'Story approval integrity check failed.')
             previous=selected.get(row['story_id'])
-            if previous is None or (previous['story_digest']!=snapshots[row['story_id']] and row['story_digest']==snapshots[row['story_id']]):selected[row['story_id']]=row
+            story = snapshots[row['story_id']]
+            if previous is None or (not self.matches_story(previous, story) and self.matches_story(row, story)):
+                selected[row['story_id']]=row
         full=await self.rows.find({'project_id':project,'record_type':'story_knowledge_review','_id':{'$in':[r['_id'] for r in selected.values()]}}).to_list(len(selected)) if selected else []
         bodies={r['_id']:r for r in full}
         result={}
@@ -49,10 +52,16 @@ class StoryKnowledgeReview:
             receipt=approved['story_change_approval:'+meta['review_id']]
             if not row or digest({k:v for k,v in row.items() if k!='content_digest'})!=meta['content_digest']:
                 raise HTTPException(409,'Story approval integrity check failed.')
-            matches=row['story_digest']==snapshots[row['story_id']]
+            matches=self.matches_story(row, snapshots[row['story_id']])
             result[row['story_id']]={'state':'approved' if matches else 'needs_review','approved_by':receipt['approved_by'],'approved_by_name':receipt.get('approved_by_name','Reviewer name unavailable'),
                 'approved_at':receipt['approved_at'],'review_id':row['review_id'],'target_release':row['target_release']}
         return result
+
+    @staticmethod
+    def matches_story(row, story):
+        if row.get("story_snapshot"):
+            return requirements_digest(row["story_snapshot"]) == requirements_digest(story)
+        return story_matches(row, story)
 
     async def row(self, project, story, identity):
         require_features("product_knowledge", "story_analysis")
@@ -72,7 +81,7 @@ class StoryKnowledgeReview:
             raw = await self.knowledge.record("story_analyses", row["project_id"], analysis["analysis_id"]) if analysis else None
         else:
             story, active, analysis, raw = current
-        if (digest(story) != row["story_digest"] or not active
+        if (not self.matches_story(row, story) or not active
                 or active["version_id"] != row["parent_version_id"]
                 or active["content_digest"] != row["parent_digest"]
                 or not analysis or analysis["analysis_id"] != row["analysis_id"] or analysis["stale"]):
@@ -104,7 +113,7 @@ class StoryKnowledgeReview:
             "target_release", "decisions", "changes", "impact", "submitted_by", "created_at")
         current_story=current[0] if current else await self.knowledge.story(row["project_id"],row["story_id"])
         return {**{key: row[key] for key in fields}, "status": status, "stale": stale,
-            "story_matches":digest(current_story)==row["story_digest"],
+            "story_matches":self.matches_story(row, current_story),
             "approver": {key: approval[key] for key in ("approved_by", "approved_by_name", "approved_by_role", "approved_at")} if approval else None}
 
     async def listing(self, project, story):
@@ -177,6 +186,7 @@ class StoryKnowledgeReview:
                 if item.get("knowledge_version_id") == active["version_id"] or set(item.get("rule_references") or []) & set(targeted)]
         row = {"_id": payload.request_id, "review_id": payload.request_id, "record_type": "story_knowledge_review",
             "project_id": project, "story_id": story_id, "story_snapshot": story, "story_digest": digest(story),
+            "story_requirements_digest": requirements_digest(story),
             "analysis_id": payload.analysis_id,
             "analysis_digest": digest(await self.knowledge.record("story_analyses", project, payload.analysis_id)),
             "parent_version_id": active["version_id"], "parent_digest": active["content_digest"],

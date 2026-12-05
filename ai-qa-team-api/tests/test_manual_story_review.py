@@ -49,6 +49,41 @@ class ManualStoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again['approved_by'],results[0]['approved_by'])
         self.assertEqual(sum(row.get('record_type')=='manual_story_approval' for row in self.db['requirement_contexts'].docs),1)
 
+    async def test_formatting_keeps_manual_approval_and_changed_requirements_can_be_approved_without_ai(self):
+        service, original = await self.approve_manual()
+        story = self.db["stories"].docs[0]
+        story["acceptance_criteria"] = f'  {story["acceptance_criteria"]}  \n'
+        self.assertEqual((await service.readiness("P1", "ST1"))["approval"], original)
+        story["acceptance_criteria"] = "Only administrators can save."
+        self.assertIsNone((await service.readiness("P1", "ST1"))["approval"])
+        _, successor = await self.approve_manual()
+        self.assertNotEqual(successor["approval_id"], original["approval_id"])
+        self.assertEqual((await ApprovedStoryContext(self.db).prepare("P1", "ST1"))["story_approval"]["approval_id"], successor["approval_id"])
+        self.usage.execute.assert_not_called()
+
+    async def test_new_flow_preserves_manual_story_scenarios_and_guides_new_drafts(self):
+        from app.models.business_flow import BusinessFlow
+        from app.models.product_knowledge import KnowledgeDraft
+        from app.services.knowledge_training import KnowledgeTraining
+
+        await self.approve_manual()
+        service = ApprovedStoryContext(self.db)
+        original = await service.prepare("P1", "ST1")
+        self.db["knowledge_training_reviews"] = fixtures.Collection()
+        flow = BusinessFlow.from_notes("Save draft", "1. Open draft\n2. Click Save")
+        training = KnowledgeTraining(self.db, self.service)
+        review = await training.start_business_flow("P1", "reviewer", flow, "b" * 32)
+        current = await self.service.active("P1")
+        draft = await self.service.create_version("P1", "reviewer", KnowledgeDraft(
+            title="Save draft", parent_version_id=current["version_id"],
+            claims=[review["proposals"][0]["claim"]]))
+        await self.service.approve("P1", "reviewer", draft["version_id"])
+        new_context = await service.prepare("P1", "ST1")
+        self.assertEqual(new_context["story_approval"], original["story_approval"])
+        self.assertEqual(len(new_context["knowledge"]["claims"]), 1)
+        self.assertEqual(await service.resolve("P1", "ST1", original["requirements_context_id"]), original)
+        self.usage.execute.assert_not_called()
+
     async def test_old_snapshot_and_unresolved_historical_blockers_cannot_be_skipped(self):
         service=ManualStoryReview(self.db);ready=await service.readiness('P1','ST1')
         self.db['stories'].docs[0]['description']='Edited'

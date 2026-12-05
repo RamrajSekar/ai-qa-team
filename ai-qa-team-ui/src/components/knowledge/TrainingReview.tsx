@@ -108,24 +108,43 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
   const hasUndecided = proposals.some(item => item.decision === "pending");
   const flowReview = session.business_flow_review;
   const flowConflict = flowReview?.similar.some(item => item.conflict) ?? false;
+  const singleProposal = proposals.length === 1 && session.removed_claim_ids.length === 0;
+  const draftVersion = session.saved_version?.status === "draft" ? session.saved_version : undefined;
+  const canApproveDraft = canApprove && !!draftVersion;
+  const stale = session.base_version_id !== currentVersionId;
+  const decisionBlocked = dirty || saving || autoSaving || !!error;
+  const unansweredQuestions = Object.values(answers).some(value => !value.trim());
 
   async function approveVersion(versionId: string) {
     await knowledgeRequest(`${base}/versions/${versionId}/approve`, {});
     return knowledgeRequest<TrainingSession>(path);
   }
 
-  async function finishReview() {
-    const saved = await knowledgeRequest<TrainingSession>(path + "/save", { expected_revision: session.revision });
+  async function finishReview(revision: number) {
+    const saved = await knowledgeRequest<TrainingSession>(path + "/save", { expected_revision: revision });
     if (!canApprove || !saved.saved_version || saved.saved_version.status === "approved") return saved;
     // Keep the immutable draft visible if publication fails or its outcome is uncertain.
     setSession(saved);
     onSession(saved);
     return approveVersion(saved.saved_version.version_id);
   }
+
+  async function acceptSingleProposal(item: TrainingProposal) {
+    const reviewed = await knowledgeRequest<TrainingSession>(path + "/review", {
+      expected_revision: session.revision,
+      proposals: [{ ...item, decision: "confirmed" }],
+      clarification_answers: answers,
+      removal_reason: reason,
+    });
+    setSession(reviewed);
+    setProposals(reviewed.proposals);
+    onSession(reviewed);
+    return finishReview(reviewed.revision);
+  }
   return <section aria-label="Training review" className="workspace-card p-5 space-y-4">
     <div><h2>{session.mode === "removal" ? "Review removal" : session.mode === "correction" ? "Review correction" : "Review knowledge"}</h2>{session.mode === "training" && <p>{session.title}</p>}</div>
 
-    {session.state !== "rejected" && session.base_version_id !== currentVersionId && session.saved_version?.status !== "approved" && <div className="design-state">
+    {session.state !== "rejected" && stale && session.saved_version?.status !== "approved" && <div className="design-state">
       {flowReview ? <p>Approved knowledge changed. Submit the flow again in Teach to check it against the current version.</p> : <>
       <p>Knowledge changed. Review your saved proposals against the current version; no new AI request is needed.</p>
       <button className="workspace-button" disabled={dirty || saving} onClick={() => void perform(() => knowledgeRequest(path + "/rebase", {
@@ -147,28 +166,31 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
       {Object.entries(session.removal_impact || {}).map(([kind,rows])=><div key={kind}><strong>{kind === "scenarios" ? "Scenarios" : "Test cases"}</strong>{rows.length ? rows.map(row=><p key={row.id}>{row.title}</p>) : <p>No linked items found.</p>}</div>)}
     </div>}
     <div className="flex flex-wrap items-center gap-2">
-    {session.state === "reviewing" && session.extraction_state !== "running" && <IconAction action="delete" label="Discard request" disabled={dirty || saving || autoSaving} onClick={()=>{
+    {session.state === "reviewing" && session.extraction_state !== "running" && !(singleProposal && editable) && <IconAction action="delete" label="Discard request" disabled={dirty || saving || autoSaving} onClick={()=>{
       if(!window.confirm("Discard this pending request? Current approved knowledge will not change."))return;
       void perform(()=>knowledgeRequest(path+"/discard",{expected_revision:session.revision}));
     }} />}
-      {editable && proposals.length > 0 && <>{(["confirmed","rejected"] as const).map(decision=><IconAction key={decision}
+      {editable && proposals.length > 1 && <>{(["confirmed","rejected"] as const).map(decision=><IconAction key={decision}
         action={decision === "confirmed" ? "approveAll" : "rejectAll"} label={decision === "confirmed" ? "Approve all undecided" : "Reject all undecided"}
         disabled={saving || !hasUndecided || (flowConflict && decision === "confirmed")} onClick={()=>{edits.current++;setProposals(items=>items.map(item=>item.decision === "pending" ? {...item,decision} : item));setDirty(true);setError("");}} />)}</>}
     </div>
     {proposals.length > 0 && <h3>{session.mode === "correction" ? "Corrections" : "Additions"}</h3>}
     <fieldset disabled={saving} className="space-y-4 border-0 p-0 m-0">
       {proposals.length > 0 && <div className="design-table workspace-table-scroll" role="region" aria-label="Knowledge proposals" tabIndex={0}>
-        <table aria-label="Knowledge review proposals"><thead><tr><th scope="col">Knowledge</th><th scope="col">Category</th><th scope="col">Information type</th><th scope="col">Status</th>{editable && <th scope="col">Actions</th>}</tr></thead>
+        <table aria-label="Knowledge review proposals"><thead><tr><th scope="col">Knowledge</th><th scope="col">Category</th><th scope="col">Information type</th><th scope="col">Status</th>{(editable || (singleProposal && canApproveDraft)) && <th scope="col">Actions</th>}</tr></thead>
         <tbody>{proposals.map((item, index) => {
           const isBusinessFlow = item.claim.claim_id.startsWith("FLOW_");
+          const needsClarification = unansweredQuestions || !!(item.clarification_question?.trim() && !item.clarification_answer?.trim());
+          const acceptBlocked = decisionBlocked || stale || flowConflict || needsClarification;
           return <tr key={item.claim.claim_id} aria-label={`Proposal ${index + 1}`}>
         <td className="min-w-64 space-y-2">
         <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.claim.statement}</p>
         {(!isBusinessFlow || item.claim.quote !== item.claim.statement) && <details><summary>Source excerpt</summary><blockquote className="[overflow-wrap:anywhere]">{item.claim.quote}</blockquote><IconAction action="view" label="Inspect source" onClick={() => onInspect(item.claim.source_id)} /></details>}
         {item.claim.segment_index !== null && <p>Transcript segment {item.claim.segment_index + 1}</p>}
         {isBusinessFlow && flowReview && <BusinessFlowEvidence review={flowReview} proposed={item.claim.statement} />}
+        {singleProposal && editable && needsClarification && <p>Answer the clarification before approving.</p>}
         {item.decision === "clarify" && <p>{isBusinessFlow ? "Review the flow to clarify, then approve or reject." : "Use the source evidence to clarify, then approve or reject."}</p>}
-        {editable && item.decision !== "rejected" && (item.decision === "clarify" || item.clarification_question) && <div className="space-y-2">
+        {editable && (singleProposal || item.decision !== "rejected") && (item.decision === "clarify" || item.clarification_question) && <div className="space-y-2">
           <label className="block">Clarification question<textarea aria-label="Clarification question" className="border rounded w-full" maxLength={1000} value={item.clarification_question || ""} onChange={event => update(item.claim.claim_id, { clarification_question: event.target.value, decision: "clarify" })} /></label>
           <label className="block">Clarification answer<textarea aria-label="Clarification answer" className="border rounded w-full" maxLength={2000} value={item.clarification_answer || ""} onChange={event => update(item.claim.claim_id, { clarification_answer: event.target.value, decision: "clarify" })} /></label>
         </div>}
@@ -186,24 +208,42 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
         </td>
         <td>{item.claim.category.replaceAll("_", " ")}</td>
         <td>{item.claim.epistemic_status}</td>
-        <td><DesignBadge tone={item.decision === "confirmed" ? "positive" : item.decision === "rejected" ? "negative" : "warning"}>
-          {item.decision === "confirmed" ? "Approved" : item.decision === "clarify" ? "Needs clarification" : item.decision}
+        <td><DesignBadge tone={item.decision === "confirmed" ? (session.saved_version?.status === "approved" ? "positive" : "neutral") : item.decision === "rejected" ? "negative" : "warning"}>
+          {item.decision === "confirmed" ? (session.saved_version?.status === "approved" ? "Approved" : draftVersion ? "Awaiting approval" : "Accepted") : item.decision === "clarify" ? "Needs clarification" : item.decision}
         </DesignBadge></td>
         {editable && <td><div className="flex w-max items-center gap-2">
-          <IconAction action="approve" label="Approve proposal" disabled={isBusinessFlow && flowConflict} onClick={() => update(item.claim.claim_id, { decision: "confirmed" })} />
+          {singleProposal && !canApprove ? <button type="button" className="workspace-button"
+            disabled={acceptBlocked} onClick={() => void perform(() => acceptSingleProposal(item))}>
+            Submit for approval
+          </button> : <IconAction action="approve" label="Approve proposal"
+            disabled={singleProposal ? acceptBlocked : isBusinessFlow && flowConflict}
+            onClick={() => singleProposal ? void perform(() => acceptSingleProposal(item)) : update(item.claim.claim_id, { decision: "confirmed" })} />}
           {!isBusinessFlow && <IconAction action="edit" label="Edit" onClick={() => setEditId(editId === item.claim.claim_id ? null : item.claim.claim_id)} />}
-          <IconAction action="reject" label="Reject" onClick={() => update(item.claim.claim_id, { decision: "rejected" }, session.proposals.find(proposal => proposal.claim.claim_id === item.claim.claim_id)?.claim)} />
+          <IconAction action="reject" label="Reject" disabled={singleProposal && decisionBlocked} onClick={() => {
+            if (singleProposal) {
+              void perform(() => knowledgeRequest(path + "/discard", { expected_revision: session.revision }));
+            } else {
+              update(item.claim.claim_id, { decision: "rejected" }, session.proposals.find(proposal => proposal.claim.claim_id === item.claim.claim_id)?.claim);
+            }
+          }} />
           <IconAction action="clarify" label="Clarify" onClick={() => update(item.claim.claim_id, { decision: "clarify" })} />
         </div></td>}
+        {singleProposal && canApprove && draftVersion && <td><IconAction action="approve" label="Approve proposal"
+          disabled={decisionBlocked || stale} onClick={() => void perform(() => approveVersion(draftVersion.version_id))} /></td>}
       </tr>;
       })}</tbody></table></div>}
-      {!noChanges && session.clarification_questions.map(question => <label className="block" key={question}>{question}<textarea aria-label={question} disabled={!editable} className="border rounded w-full" maxLength={2000} value={answers[question] || ""} onChange={event => { edits.current++;setAnswers(current => ({ ...current, [question]: event.target.value })); setDirty(true); setError(""); setSaveNote("Unsaved changes"); }} /></label>)}
+      {(!noChanges || singleProposal) && session.clarification_questions.map(question => <label className="block" key={question}>{question}<textarea aria-label={question} disabled={!editable} className="border rounded w-full" maxLength={2000} value={answers[question] || ""} onChange={event => { edits.current++;setAnswers(current => ({ ...current, [question]: event.target.value })); setDirty(true); setError(""); setSaveNote("Unsaved changes"); }} /></label>)}
     </fieldset>
-    {editable && <><p role="status">{saveNote}</p>{noChanges && <p>No changes selected.</p>}
-      <IconAction action={noChanges ? "delete" : canApprove ? "approve" : "submit"}
-        label={noChanges ? "Discard review" : canApprove ? "Approve changes" : "Submit for approval"}
+    {editable && <p role="status">{saveNote}</p>}
+    {editable && !singleProposal && <>{noChanges && <p>No changes selected.</p>}
+      {!noChanges && !unresolved && accepted && !flowConflict && <p>{canApprove
+        ? "Approve changes to publish them and clear this review from the queue."
+        : "Submit these changes for a Project Admin to approve."}</p>}
+      <button type="button" className={noChanges ? "workspace-button" : "workspace-button workspace-primary"}
         disabled={saving || autoSaving || dirty || (!noChanges && (unresolved || !accepted || flowConflict)) || (session.mode === "removal" && !reason.trim()) || !!error}
-        onClick={() => { if (noChanges && !window.confirm("Discard this review? Approved knowledge will not change.")) return; void perform(finishReview); }} /></>}
+        onClick={() => { if (noChanges && !window.confirm("Discard this review? Approved knowledge will not change.")) return; void perform(() => finishReview(session.revision)); }}>
+        {noChanges ? "Discard review" : canApprove ? "Approve changes" : "Submit for approval"}
+      </button></>}
     {session.state === "rejected" && <p role="status">Review completed — no changes accepted. Approved knowledge is unchanged.</p>}
     {session.saved_version && <section aria-label="Saved knowledge changes" className="space-y-3">
       <h3>Saved knowledge changes</h3>
@@ -212,8 +252,10 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
         return changes.length ? <section key={action}><h4>{label}</h4>{changes.map(change=><div key={change.claim_id} className="border rounded p-3">{change.before&&<p>Before: {change.before.statement}</p>}{change.after&&<p>After: {change.after.statement}</p>}{action==='remove'&&<p>Reason: {reason}</p>}</div>)}</section> : null;
       })}
       <p>{session.saved_version.claims.length} rules after approval.</p>
-      {session.saved_version.status === "approved" ? <p role="status">Knowledge approved and saved.</p> : canApprove ? <IconAction action="approve" label="Approve changes"
-        disabled={saving || !!error} onClick={() => void perform(() => approveVersion(session.saved_version!.version_id))} /> : <p>A Project Admin must approve these saved changes.</p>}
+      {session.saved_version.status === "approved" && <p role="status">Knowledge approved and saved.</p>}
+      {draftVersion && !canApprove && <p>A Project Admin must approve these saved changes.</p>}
+      {draftVersion && canApprove && !singleProposal && <button type="button" className="workspace-button workspace-primary"
+        disabled={saving || !!error} onClick={() => void perform(() => approveVersion(draftVersion.version_id))}>Approve changes</button>}
     </section>}
     {error && <p role="alert">{error} Your saved review is retained. Use Refresh status before further actions.</p>}
   </section>;

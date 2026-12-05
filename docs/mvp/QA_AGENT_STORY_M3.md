@@ -297,3 +297,19 @@ source text exposed per-chunk deduplication loss in a fixture; deduplication now
 applies only to identical whole fragments and the lossless excerpt check passed.
 No live model, shared database, media ingestion or execution was used. Existing
 knowledge-writer cutover prerequisites remain; no existing-data migration.
+
+## Approval reuse for scenario generation
+
+Whitespace and blank-line edits retain story approval. The story update stores
+the previous exact snapshot for legacy approvals, while new reviews also record
+a digest of the requirements with presentation whitespace normalized. Text,
+punctuation, order and nonempty line boundaries still matter.
+
+Adding an approved Business Flow or a faithful copy of the same story can reuse
+an existing reviewed comparison when the prior approved claims and clarifications
+are intact. Approved flows give procedure guidance. They cannot replace story
+expectations or imply that the older story analysis compared the new flow.
+Existing designs keep their pinned story and knowledge. New generation can use
+the current verified flows. Changed requirements and recorded unresolved blockers
+or conflicts still gate generation. A project admin can manually approve the
+current story after resolving blockers, without running AI analysis.

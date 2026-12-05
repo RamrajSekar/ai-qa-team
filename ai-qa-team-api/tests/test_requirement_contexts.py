@@ -18,6 +18,14 @@ from app.services.test_design_review import TestDesignReview
 
 
 class MongoCollection(fixtures.Collection):
+    @staticmethod
+    def matches(doc, query):
+        return all(
+            doc.get(key) != value["$ne"] if isinstance(value, dict) and "$ne" in value
+            else fixtures.Collection.matches(doc, {key: value})
+            for key, value in query.items()
+        )
+
     async def count_documents(self,query):
         return sum(self.matches(row,{k:v for k,v in query.items() if k!='$or'}) for row in self.docs)
 

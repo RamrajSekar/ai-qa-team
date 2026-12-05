@@ -3,7 +3,7 @@ const {test,before,after}=require('node:test');const assert=require('node:assert
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const {mkdirSync}=require('node:fs');
 const {join}=require('node:path');
-const {fixture,teach,confirmAll,saveApprove,base}=require('./qa-agent-fixture.cjs');let browser;
+const {fixture,teach,saveApprove,base}=require('./qa-agent-fixture.cjs');let browser;
 before(async()=>{browser=await chromium.launch({headless:true,channel:'msedge'});});after(async()=>browser?.close());
 
 test('AI progress stays visible in light and dark themes and honors reduced motion',async t=>{
@@ -150,7 +150,7 @@ test('Teach is first and initially selected even when Ask is enabled',async t=>{
 
 test('Ask returns cited current knowledge and proposes a reviewed correction',async t=>{
  const f=await fixture(browser,t,{ask:true});const {page,calls,versions}=f;await page.goto(base+'/projects/P1/knowledge');
- await teach(page,'Source rules','Rule one.');await confirmAll(page);await saveApprove(page);
+ await teach(page,'Source rules','Rule one.');await saveApprove(page);
  await page.getByRole('tab',{name:'Ask',exact:true}).click();assert.equal(calls.filter(c=>c.path.endsWith('/ask')).length,0);
  await page.getByLabel('Your question',{exact:true}).fill('Which rule applies?');
  await page.getByRole('button',{name:'Ask',exact:true}).click();await page.getByRole('region',{name:'Knowledge answer'}).waitFor();

@@ -116,6 +116,7 @@ class StoryProposalTests(unittest.IsolatedAsyncioTestCase):
         self.db['stories'].docs[0].update(acceptance_criteria=text,description=None)
         raw=self.db['story_analyses'].docs[-1]
         raw['story_digest']=digest(await self.service.story('P1','ST1'))
+        raw.pop("story_requirements_digest", None)
         for update in (False, True):
             with self.assertRaises(HTTPException) as error:await self.start(update=update)
             self.assertEqual(error.exception.status_code,413)
@@ -127,6 +128,7 @@ class StoryProposalTests(unittest.IsolatedAsyncioTestCase):
         criteria = 'A' * 1500
         self.db['stories'].docs[0]['acceptance_criteria'] = criteria
         self.db['story_analyses'].docs[-1]['story_digest'] = digest(await self.service.story('P1','ST1'))
+        self.db['story_analyses'].docs[-1].pop("story_requirements_digest", None)
         row = await self.start()
         self.assertEqual(len(row['proposals']), 1)
         self.assertEqual(row['proposals'][0]['claim']['statement'], criteria)
@@ -140,6 +142,7 @@ class StoryProposalTests(unittest.IsolatedAsyncioTestCase):
         self.db['stories'].docs[0]['acceptance_criteria']=criteria
         raw=self.db['story_analyses'].docs[-1]
         raw['story_digest']=digest(await self.service.story('P1','ST1'))
+        raw.pop("story_requirements_digest", None)
         raw['resolutions']=[{'finding_id':'F1','decision':'clarified','rationale':'Handled by Salesforce admin'}]
         row=await self.start()
         self.assertEqual([p['claim']['statement'] for p in row['proposals']],[criteria])
@@ -166,6 +169,7 @@ class StoryProposalTests(unittest.IsolatedAsyncioTestCase):
         from app.services.approved_visual_run import digest
         self.db['stories'].docs[0]['acceptance_criteria'] = 'Show the revised saved message.'
         self.db['story_analyses'].docs[-1]['story_digest'] = digest(await self.service.story('P1','ST1'))
+        self.db['story_analyses'].docs[-1].pop("story_requirements_digest", None)
         self.assertTrue((await self.proposals.options('P1','ST1'))['rules'][0]['story_changed'])
         with self.assertRaises(HTTPException) as duplicate:
             await self.start()

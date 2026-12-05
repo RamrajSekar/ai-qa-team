@@ -16,6 +16,7 @@ from app.services.ai.ai_usage_policy import AIOperation
 from app.services.ai.ai_usage_service import AIUsageService
 from app.services.ai.base_provider import LLMRequest
 from app.services.approved_visual_run import digest
+from app.services.story_requirements import requirements_digest, story_matches, story_snapshot
 from app.services.prompt_registry_service import get_active
 from app.utils.feature_flags import require_features
 from app.config import settings
@@ -321,24 +322,68 @@ class ProductKnowledge:
         return self.public(await self.approved_view(project, document))
 
     async def story(self, project, story_id):
+        return story_snapshot(await self.review_story(project, story_id))
+
+    async def review_story(self, project, story_id):
         document = await self.db["stories"].find_one({"project_id": project, "story_id": story_id})
         if not document:
             raise HTTPException(404, "Story not found in this project.")
-        fields = {key: document.get(key) for key in ("story_id", "title", "description", "acceptance_criteria", "out_of_scope")}
+        fields = story_snapshot(document)
         if not any(str(fields[key] or "").strip() for key in ("description", "acceptance_criteria")):
             raise HTTPException(409, "Add a story description or acceptance criteria before analysis.")
-        return fields
+        return {**fields, "review_formatting_baseline": document.get("review_formatting_baseline")}
 
     @staticmethod
     def analysis_stale(document, story, knowledge):
         if (document.get("analysis_scope_version") == 1
                 and document.get("analysis_mode") == "story_only"):
-            return document["story_digest"] != digest(story)
+            return not story_matches(document, story)
         # Legacy analyses are knowledge-aware. A newly approved knowledge snapshot
         # invalidates story-only review rather than silently upgrading its basis.
-        return (document["story_digest"] != digest(story)
+        return (not story_matches(document, story)
                 or document.get("knowledge_version_id") != (knowledge["version_id"] if knowledge else None)
                 or (document.get("analysis_mode", "knowledge_aware") == "knowledge_aware" and not knowledge))
+
+    async def only_supplemental_additions(self, project, story_id, previous_id, knowledge):
+        """Allow verified added flows and copies of this story without changing reviewed rules."""
+        if previous_id == (knowledge or {}).get("version_id"):
+            return True
+        if not knowledge:
+            return False
+        previous = await self.db["product_knowledge_versions"].find_one({"project_id": project, "_id": previous_id}) if previous_id else None
+        if previous_id and (not previous or (await self.approved_view(project, previous))["status"] != "approved"):
+            return False
+        if (previous or {}).get("clarification_answers", {}) != knowledge.get("clarification_answers", {}):
+            return False
+        before = {claim["claim_id"]: claim for claim in (previous or {}).get("claims", [])}
+        after = {claim["claim_id"]: claim for claim in knowledge["claims"]}
+        if any(after.get(key) != claim for key, claim in before.items()):
+            return False
+        added = [claim for key, claim in after.items() if key not in before]
+        if not added:
+            return False
+        sources = await self.db["product_knowledge_sources"].find({"project_id": project,
+            "source_id": {"$in": list({claim["source_id"] for claim in added})}}).to_list(100)
+        by_id = {source["source_id"]: source for source in sources}
+        for claim in added:
+            source = by_id.get(claim["source_id"])
+            if not source:
+                return False
+            origin = source.get("origin") or {}
+            if origin.get("story_id") == story_id and origin.get("approved_story_copy"):
+                continue
+            flow = flow_from_source(source)
+            if (not flow or claim["claim_id"] != flow_claim_id(flow)
+                    or claim["epistemic_status"] != "expected" or claim["statement"] != flow.evidence()):
+                return False
+        return True
+
+    async def review_is_stale(self, project, document, story, knowledge):
+        if not self.analysis_stale(document, story, knowledge):
+            return False
+        return not (document["status"] == "reviewed" and story_matches(document, story)
+                    and await self.only_supplemental_additions(
+                        project, story["story_id"], document.get("knowledge_version_id"), knowledge))
 
     @staticmethod
     def source_excerpt(quote, source):
@@ -426,7 +471,8 @@ class ProductKnowledge:
                 compared_claims.add(finding.knowledge_claim_id)
         identity = uuid4().hex
         document = {**result.model_dump(), "_id": identity, "analysis_id": identity, "project_id": project,
-                    "story_id": story_id, "story_digest": digest(story), "analysis_mode": mode,
+                    "story_id": story_id, "story_digest": digest(story),
+                    "story_requirements_digest": requirements_digest(story), "analysis_mode": mode,
                     "knowledge_version_id": knowledge["version_id"] if knowledge else None,
                     "compared_knowledge_claim_ids": sorted(compared_claims),
                     "status": "needs_review", "created_at": datetime.now(timezone.utc).isoformat()}
@@ -439,12 +485,12 @@ class ProductKnowledge:
 
     async def latest_analysis(self, project, story_id, *, include_review_state=False):
         require_features("story_analysis")
-        story = await self.story(project, story_id)
+        story = await self.review_story(project, story_id)
         document = await self.db["story_analyses"].find_one({"project_id": project, "story_id": story_id}, sort=[("created_at", -1), ("_id", -1)])
         if not document:
             return None
         knowledge = await self.active(project)
-        stale = self.analysis_stale(document, story, knowledge)
+        stale = await self.review_is_stale(project, document, story, knowledge)
         result={**self.public(document), "stale": stale}
         if include_review_state:
             from app.services.story_knowledge_review import StoryKnowledgeReview
@@ -452,7 +498,7 @@ class ProductKnowledge:
             from app.services.manual_story_review import ManualStoryReview
             manual=await ManualStoryReview(self.db).current(project,story,document)
             explicit=approvals.get(story_id)
-            result.update(self.review_summary(story,document,knowledge,explicit if explicit and explicit['state']=='approved' else manual or explicit))
+            result.update(self.review_summary(story,document,knowledge,explicit if explicit and explicit['state']=='approved' else manual or explicit,stale=stale))
             result['stale']=stale
         return result
 
@@ -555,7 +601,8 @@ class ProductKnowledge:
         for story in stories:
             row = latest.get(story["story_id"])
             explicit=approvals.get(story['story_id'])
-            result[story['story_id']]=self.review_summary(story,row,knowledge,explicit if explicit and explicit['state']=='approved' else manual.get(story['story_id']) or explicit)
+            stale = bool(row and await self.review_is_stale(project, row, story, knowledge))
+            result[story['story_id']]=self.review_summary(story,row,knowledge,explicit if explicit and explicit['state']=='approved' else manual.get(story['story_id']) or explicit,stale=stale)
         return result
 
 
@@ -577,10 +624,10 @@ class ProductKnowledge:
         return ("needs_refresh" if stale else "current") if compared else "not_compared"
 
     @staticmethod
-    def review_summary(story,row,knowledge,explicit=None):
-        snapshot={key:story.get(key) for key in ('story_id','title','description','acceptance_criteria','out_of_scope')}
-        stale=bool(row and ProductKnowledge.analysis_stale(row,snapshot,knowledge))
-        reviewed_same=bool(row and row['status']=='reviewed' and row['story_digest']==digest(snapshot))
+    def review_summary(story,row,knowledge,explicit=None,*,stale=None):
+        if stale is None:
+            stale=bool(row and ProductKnowledge.analysis_stale(row,story,knowledge))
+        reviewed_same=bool(row and row['status']=='reviewed' and story_matches(row,story))
         approval=explicit if explicit and explicit['state']=='approved' else (
             {'state':'approved','approved_by':row.get('reviewed_by'),'approved_by_name':row.get('reviewed_by_name','Reviewer name unavailable'),'approved_at':row.get('reviewed_at')}
             if reviewed_same else explicit or {'state':'needs_review' if row and row['status']=='reviewed' else 'in_review'})

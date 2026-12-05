@@ -2,7 +2,7 @@ const {test,before,after}=require('node:test');const assert=require('node:assert
 
 test('current table hides history, shows name/topic and permits discarding a stale removal',async t=>{
  const {page,reviews,versions}=await fixture(browser,t);await page.goto(base+'/projects/P1/knowledge');
- await teach(page,'Landing page','Rule one.');await confirmAll(page);await saveApprove(page);
+ await teach(page,'Landing page','Rule one.');await saveApprove(page);
  await page.getByRole('table',{name:'Current approved knowledge'}).waitFor();
  await page.getByText('Approved by Fixture',{exact:true}).waitFor();
  assert.equal(await page.getByText('History and sources',{exact:true}).count(),0);
@@ -41,8 +41,6 @@ test('Teach extraction uses the shared page-level AI progress indicator',async t
 test('autosave keeps focus and edits typed while the previous save is in flight',async t=>{
  const f=await fixture(browser,t);const {page,context,reviews}=f;
  await page.goto(base+'/projects/P1/knowledge');await teach(page,'Typing review','Rule four.');
- await page.getByRole('row',{name:'Proposal 1',exact:true}).getByRole('button',{name:'Approve proposal',exact:true}).click();
- await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();
  let release;let delayed=true;
  await context.route('**/knowledge/training/*/review',async route=>{
   if(delayed){delayed=false;await new Promise(resolve=>{release=resolve;});}await route.fallback();
@@ -63,7 +61,7 @@ test('autosave keeps focus and edits typed while the previous save is in flight'
 
 test('bulk reject permits discard without answering questions and removes pending review',async t=>{
  const {page,reviews,versions,calls}=await fixture(browser,t);await page.goto(base+'/projects/P1/knowledge');
- await teach(page,'Discard me','Rule four.');
+ await teach(page,'Discard me','Rule four.\nRule five.');
  assert.equal(await page.getByRole('row',{name:'Proposal 1',exact:true}).locator('details').evaluate(node=>node.open),false);
  await page.getByRole('button',{name:'Reject all undecided',exact:true}).click();
  await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();
@@ -134,26 +132,31 @@ test('Teach sends a pasted transcript verbatim without asking for timestamps',as
  const submitted=calls.find(call=>call.path.endsWith('/training')&&call.method==='POST').body.source;
  assert.deepEqual(submitted,{title:'Recorded walkthrough',kind:'recording_transcript',text:pasted,segments:[]});
 });
-test('proposal approval stays local to review and failed publication preserves the saved draft',async t=>{
+test('single approval is final and failed publication leaves a draft that can be approved from the row',async t=>{
  const {page,context,calls,versions}=await fixture(browser,t);
  await page.goto(base+'/projects/P1/knowledge');await teach(page,'One rule','Rule one.');
  const review=page.getByRole('region',{name:'Training review'});
  const row=review.getByRole('table',{name:'Knowledge review proposals'}).getByRole('row',{name:'Proposal 1'});
  assert.equal(await row.getByRole('button',{name:'Approve proposal'}).innerText(),'');
- await confirmAll(page);await row.getByText('Approved',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('tab',{name:'Review (1)',exact:true}).isVisible(),true);
+ assert.equal(await review.getByRole('button',{name:'Approve changes',exact:true}).count(),0);
  assert.equal(calls.filter(call=>call.path.endsWith('/approve')).length,0);
  await context.route('**/knowledge/versions/*/approve',route=>route.request().method()==='OPTIONS'?route.fallback():route.fulfill({status:503,
   headers:{'access-control-allow-origin':base,'access-control-allow-credentials':'true'},json:{detail:'Synthetic approval unavailable.'}}));
- await review.getByRole('button',{name:'Approve changes',exact:true}).click();
+ await row.getByRole('button',{name:'Approve proposal',exact:true}).click();
  await review.getByRole('alert').filter({hasText:'Synthetic approval unavailable.'}).waitFor();
  await review.getByRole('region',{name:'Saved knowledge changes'}).waitFor();
- assert.equal(await review.getByRole('button',{name:'Approve changes',exact:true}).isDisabled(),true);
+ assert.equal(await row.getByRole('button',{name:'Approve proposal',exact:true}).isDisabled(),true);
+ assert.equal(await row.getByText('Awaiting approval',{exact:true}).isVisible(),true);
  assert.equal(versions[0].status,'draft');
  await context.unroute('**/knowledge/versions/*/approve');
  await page.getByRole('button',{name:'Refresh status',exact:true}).click();
  await saveApprove(page);
  assert.equal(versions[0].status,'approved');
  assert.equal(calls.filter(call=>call.path.endsWith('/save')).length,1);
+ await page.getByRole('tab',{name:'Review (0)',exact:true}).waitFor();
+ await page.reload();
+ await page.getByRole('tab',{name:'Review (0)',exact:true}).waitFor();
 });
 test('admin creates project, teaches three rules, adds fourth, resumes clarification and corrects one',async t=>{
  const {page,calls,versions,reviews}=await fixture(browser,t,{empty:true});
@@ -164,8 +167,8 @@ test('admin creates project, teaches three rules, adds fourth, resumes clarifica
  await teach(page,'Three rules','Rule one.\nRule two.\nRule three.');await confirmAll(page);await saveApprove(page);
  assert.equal(await page.getByRole('row',{name:'Approved rule',exact:true}).count(),3);
  await page.reload();await page.getByRole('row',{name:'Approved rule',exact:true}).first().waitFor();assert.equal(await page.getByRole('row',{name:'Approved rule',exact:true}).count(),3);
- await teach(page,'Fourth rule','Rule four.');await confirmAll(page);
- assert.equal(await page.getByRole('button',{name:'Approve changes',exact:true}).isDisabled(),true);
+ await teach(page,'Fourth rule','Rule four.');
+ assert.equal(await page.getByRole('button',{name:'Approve proposal',exact:true}).isDisabled(),true);
  const extracts=()=>calls.filter(c=>c.path.endsWith('/extract')).length;assert.equal(extracts(),2);
  await page.goto(base+'/projects');await page.goBack();await page.getByLabel('When does rule four apply?',{exact:true}).waitFor();assert.equal(await page.getByLabel('When does rule four apply?',{exact:true}).inputValue(),'');assert.equal(extracts(),2);
  const answerSaved=page.waitForResponse(response=>response.url().endsWith('/review')&&response.request().method()==='POST');await page.getByLabel('When does rule four apply?',{exact:true}).fill('After saving.');await answerSaved;
@@ -175,7 +178,7 @@ test('admin creates project, teaches three rules, adds fourth, resumes clarifica
  await saveApprove(page);assert.equal(await page.getByRole('row',{name:'Approved rule',exact:true}).count(),4);
  const before=structuredClone(versions[0].claims);await page.getByRole('row',{name:'Approved rule',exact:true}).first().getByRole('button',{name:'Edit',exact:true}).click();
  const card=page.getByRole('row',{name:'Proposal 1',exact:true});await card.getByRole('button',{name:'Edit',exact:true}).click();const correctionSaved=page.waitForResponse(response=>response.url().endsWith('/review')&&response.request().method()==='POST');await page.getByLabel('Rule statement',{exact:true}).fill('Rule one, clarified.');await correctionSaved;
- await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();await card.getByRole('button',{name:'Approve proposal',exact:true}).click();await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();await saveApprove(page);
+ await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();await saveApprove(page);
  assert.equal(versions[0].claims[0].statement,'Rule one, clarified.');assert.deepEqual(versions[0].claims.slice(1),before.slice(1));assert.equal(extracts(),2);
  await page.getByRole('row',{name:'Approved rule',exact:true}).first().getByRole('button',{name:'Review',exact:true}).click();await page.getByRole('dialog',{name:'Source evidence',exact:true}).waitFor();await page.getByRole('button',{name:'Close evidence',exact:true}).click();
  if(process.env.QA_AGENT_SCREENSHOT){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:process.env.QA_AGENT_SCREENSHOT,fullPage:true});}
@@ -183,15 +186,19 @@ test('admin creates project, teaches three rules, adds fourth, resumes clarifica
 });
 test('member can save review, cannot approve, and admin can resume it',async t=>{
  const f=await fixture(browser,t,{role:'TESTER'});const {page}=f;await page.goto(base+'/projects/P1/knowledge');
- await teach(page,'Member training','Rule one.');await confirmAll(page);await page.getByRole('button',{name:'Submit for approval',exact:true}).click();
+ await teach(page,'Member training','Rule one.');await page.getByRole('row',{name:'Proposal 1',exact:true}).getByRole('button',{name:'Submit for approval',exact:true}).click();
  await page.getByText('A Project Admin must approve these saved changes.',{exact:false}).waitFor();assert.equal(await page.getByRole('button',{name:'Approve changes',exact:true}).count(),0);
  await page.reload();await page.getByText('A Project Admin must approve these saved changes.',{exact:false}).waitFor();assert.equal(f.calls.filter(c=>c.path.endsWith('/extract')).length,1);
- f.setRole('ADMIN');await page.reload();await page.getByRole('button',{name:'Approve changes',exact:true}).click();await page.getByRole('tab',{name:'Approved',exact:true}).click();
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/approve')).length,0);
+ f.setRole('ADMIN');await page.reload();await page.getByRole('row',{name:'Proposal 1',exact:true}).waitFor();await saveApprove(page);
+ await page.getByRole('tab',{name:'Review (0)',exact:true}).waitFor();
 });
 test('rejecting proposals preserves knowledge and removal requires explicit confirmation',async t=>{
- const {page}=await fixture(browser,t);await page.goto(base+'/projects/P1/knowledge');await teach(page,'Original','Rule one.');await confirmAll(page);await saveApprove(page);
- await teach(page,'Rejected addition','Unwanted rule.');await page.getByRole('row',{name:'Proposal 1',exact:true}).getByRole('button',{name:'Reject',exact:true}).click();await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();
- page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Discard review',exact:true}).click();await page.getByRole('tab',{name:'Approved',exact:true}).click();assert.equal(await page.getByRole('row',{name:'Approved rule',exact:true}).count(),1);
+ const {page}=await fixture(browser,t);await page.goto(base+'/projects/P1/knowledge');await teach(page,'Original','Rule one.');await saveApprove(page);
+ await teach(page,'Rejected addition','Unwanted rule.');await page.getByRole('row',{name:'Proposal 1',exact:true}).getByRole('button',{name:'Reject',exact:true}).click();
+ await page.getByRole('tab',{name:'Review (0)',exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Discard review',exact:true}).count(),0);
+ await page.getByRole('tab',{name:'Approved',exact:true}).click();assert.equal(await page.getByRole('row',{name:'Approved rule',exact:true}).count(),1);
  page.once('dialog',dialog=>dialog.dismiss());await page.getByRole('button',{name:'Remove',exact:true}).click();assert.equal(await page.getByRole('row',{name:'Approved rule',exact:true}).count(),1);
  page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Remove',exact:true}).click();const reasonSaved=page.waitForResponse(r=>r.url().endsWith('/review')&&r.request().method()==='POST');await page.getByLabel('Reason for removal').fill('Feature retired');await reasonSaved;await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();await saveApprove(page);
  assert.equal(await page.getByRole('row',{name:'Approved rule',exact:true}).count(),0);
@@ -218,6 +225,6 @@ test('Clarify persists a reviewer question and answer across refresh before appr
  const questionSaved=page.waitForResponse(response=>response.url().endsWith('/review')&&response.request().method()==='POST');await page.getByLabel('Clarification question',{exact:true}).fill('Who saves?');await questionSaved;await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();
  await page.reload();await page.getByLabel('Clarification question',{exact:true}).waitFor();assert.equal(await page.getByLabel('Clarification question',{exact:true}).inputValue(),'Who saves?');
  const answerSaved=page.waitForResponse(response=>response.url().endsWith('/review')&&response.request().method()==='POST');await page.getByLabel('Clarification answer',{exact:true}).fill('The reviewer.');await answerSaved;await page.getByRole('status').filter({hasText:/^Review progress saved$/}).waitFor();
- await confirmAll(page);await saveApprove(page);assert.equal(versions[0].clarification_answers['Who saves?'],'The reviewer.');assert.equal(calls.filter(c=>c.path.endsWith('/extract')).length,1);
+ await saveApprove(page);assert.equal(versions[0].clarification_answers['Who saves?'],'The reviewer.');assert.equal(calls.filter(c=>c.path.endsWith('/extract')).length,1);
 });
 

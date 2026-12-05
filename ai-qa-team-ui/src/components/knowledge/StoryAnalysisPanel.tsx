@@ -89,7 +89,7 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
     <Link className="underline" href={`/projects/${projectId}/knowledge`}>Teach your QA Agent</Link>
     <label className="story-analysis-filter">Analysis Mode<select aria-label="Analysis mode" value={mode} disabled={busy||!loaded} onChange={event=>setMode(event.target.value as "story_only"|"knowledge_aware")}><option value="story_only">Story clarity (story-only)</option><option value="knowledge_aware">Check against product knowledge</option></select></label>
     <div className="flex flex-wrap gap-2"><button className="workspace-button" disabled={busy} onClick={() => void perform(false)}>Analyze with AI</button>
-    {canReview&&approvalState!=="approved"&&<button className="workspace-button" disabled={busy||!loaded} onClick={async()=>{
+    {canReview&&(approvalState!=="approved"||(analysis?.stale&&!manualBasis))&&<button className="workspace-button" disabled={busy||!loaded} onClick={async()=>{
       setBusy(true);setError("");try{setManual(await knowledgeRequest<ManualReadiness>(base+"/manual-approval"));setConfirmed(false);setNote("");setManualOpen(true);}catch(e){setError(e instanceof Error?e.message:"Could not load story review.");}finally{setBusy(false);}
     }}>Approve manually</button>}</div>
     <p role="status"><DesignBadge>{!loaded?"Loading":error&&!analysis?"Unavailable":approvalState==="approved"?"Approved":approvalState==="needs_review"?"Needs review":"In review"}</DesignBadge></p>
@@ -109,8 +109,7 @@ export default function StoryAnalysisPanel({ projectId, storyId }: { projectId: 
       </div>}
     </WorkspaceDialog>
     {analysis && <>
-      {analysis.stale && approvalState !== "approved" && <p className="text-sm">Inputs changed. Review the latest story.</p>}
-      {analysis.stale && approvalState === "approved" && comparisonState === "needs_refresh" && <p className="text-sm">Approval is retained. Refresh the comparison before knowledge-aware generation.</p>}
+      {analysis.stale && !manualBasis && <p className="text-sm">Review the current requirements before generation. A project admin can approve manually or refresh the AI analysis. Resolve any existing blockers first.</p>}
       <details className="space-y-3" open={!analysis.stale}><summary>{analysis.stale?"Previous findings":"Findings"} ({analysis.findings.length})</summary>
       <label className="story-analysis-filter">Finding category<select aria-label="Finding category" value={category} onChange={event => {
         setCategory(event.target.value);
