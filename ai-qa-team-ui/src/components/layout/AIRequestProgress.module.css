@@ -1,0 +1,97 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  pointer-events: none;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(23 18 40 / 22%);
+}
+
+:global(html[data-workspace-theme="dark"]) .backdrop {
+  background: rgb(6 8 14 / 52%);
+}
+
+.panel {
+  position: relative;
+  display: grid;
+  gap: 18px;
+  width: min(100%, 400px);
+  padding: 24px;
+  border: 1px solid var(--ws-border, #e1e5ed);
+  border-radius: 16px;
+  background-color: var(--ws-surface, #fff);
+  color: var(--ws-text, #202536);
+  box-shadow: 0 20px 56px rgb(12 9 25 / 34%);
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.heading p {
+  margin: 0;
+}
+
+.icon {
+  display: grid;
+  flex: 0 0 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 10px;
+  background-color: var(--ws-accent-soft, #eee9fa);
+  color: var(--ws-accent, #7052c8);
+}
+
+.track {
+  position: relative;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background-color: var(--ws-accent-soft, #eee9fa);
+}
+
+.track::after {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 38%;
+  border-radius: inherit;
+  background-color: var(--ws-accent, #7052c8);
+  content: "";
+  animation: sweep 1.25s ease-in-out infinite alternate;
+}
+
+@keyframes sweep {
+  from { transform: translateX(0); }
+  to { transform: translateX(163%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .track::after {
+    left: 31%;
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .track {
+    outline: 1px solid CanvasText;
+  }
+
+  .track::after {
+    background-color: Highlight;
+    forced-color-adjust: none;
+  }
+}

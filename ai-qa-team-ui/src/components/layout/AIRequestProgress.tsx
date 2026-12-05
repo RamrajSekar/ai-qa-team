@@ -1,14 +1,22 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { Sparkles } from "lucide-react";
 import { currentAIProgress, subscribeToAIProgress } from "@/utils/ai-progress";
+import styles from "./AIRequestProgress.module.css";
 
 export default function AIRequestProgress() {
   const message = useSyncExternalStore(subscribeToAIProgress, currentAIProgress, () => null);
-  return <div role={message ? "status" : undefined} aria-live="polite" className="pointer-events-none fixed inset-0 z-[60] grid place-items-center">
-    {message && <div className="workspace-card w-64 max-w-[90vw] space-y-3 p-4 text-center shadow-lg">
-      <p className="font-semibold">{message}</p>
-      <progress className="block h-2 w-full accent-[var(--ws-accent)]" aria-label="AI request progress" />
-    </div>}
+  return <div role={message ? "status" : undefined} aria-live="polite" className={styles.overlay}>
+    {message && <>
+      <div className={styles.backdrop} aria-hidden="true" />
+      <div className={styles.panel}>
+        <div className={styles.heading}>
+          <span className={styles.icon} aria-hidden="true"><Sparkles size={20} /></span>
+          <p>{message}</p>
+        </div>
+        <div className={styles.track} role="progressbar" aria-label="AI request progress" />
+      </div>
+    </>}
   </div>;
 }
