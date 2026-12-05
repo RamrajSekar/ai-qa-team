@@ -4,6 +4,32 @@ import { knowledgeRequest, type Claim, type Source, type TrainingSession, type T
 import { DesignBadge } from "@/components/projects/DesignWorkspace";
 import { IconAction } from "@/components/ui/icon-action";
 
+function BusinessFlowEvidence({ review, proposed }: {
+  review: NonNullable<TrainingSession["business_flow_review"]>;
+  proposed: string;
+}) {
+  return <>
+    {review.previous && <details className="rounded-lg border border-[var(--ws-border)] p-3">
+      <summary className="cursor-pointer font-semibold">Current approved flow</summary>
+      <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{review.previous}</p>
+      <p className="mt-2">Approving this correction replaces the current flow for this role and conditions.</p>
+    </details>}
+    {review.similar.map(match => <details key={match.title} className="rounded-lg border border-[var(--ws-border)] p-3">
+      <summary className="cursor-pointer font-semibold">
+        <DesignBadge tone={match.conflict ? "negative" : "warning"}>{match.conflict ? "Conflict" : "Possible duplicate"}</DesignBadge>
+        <span className="ml-2 [overflow-wrap:anywhere]">{match.title}</span>
+      </summary>
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <div className="min-w-0"><h4 className="font-semibold">Proposed flow</h4><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{proposed}</p></div>
+        <div className="min-w-0"><h4 className="font-semibold">Approved flow</h4><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{match.evidence}</p></div>
+      </div>
+    </details>)}
+    {review.similar.some(match => match.conflict) && <p role="alert">
+      This flow conflicts with approved steps. Reject it or submit a correction in Teach using the approved flow’s title.
+    </p>}
+  </>;
+}
+
 export default function TrainingReview({ initial, base, canApprove, onSession, onRefresh, onInspect, onPendingChange, currentVersionId, sources }: {
   initial: TrainingSession; base: string; canApprove: boolean; onSession: (session: TrainingSession) => void;
   onRefresh: () => Promise<void>; onInspect: (id: string) => void;
@@ -99,16 +125,6 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
   return <section aria-label="Training review" className="workspace-card p-5 space-y-4">
     <div><h2>{session.mode === "removal" ? "Review removal" : session.mode === "correction" ? "Review correction" : "Review knowledge"}</h2>{session.mode === "training" && <p>{session.title}</p>}</div>
 
-    {flowReview && <div className="space-y-2">
-      {flowReview.previous && <details open><summary>Current approved flow</summary>
-        <p className="whitespace-pre-wrap">{flowReview.previous}</p>
-        <p>Approving this correction replaces the current flow for this role and conditions.</p>
-      </details>}
-      {flowConflict && <p role="alert">This flow conflicts with approved steps for the same role and conditions. Reject it or submit a correction in Teach using the approved flow’s title.</p>}
-      {flowReview.similar.map(item => <details key={item.title}><summary>{item.conflict ? "Conflicting flow" : "Related flow"} · {item.title}</summary>
-        <p className="whitespace-pre-wrap">{item.evidence}</p>
-      </details>)}
-    </div>}
     {session.state !== "rejected" && session.base_version_id !== currentVersionId && session.saved_version?.status !== "approved" && <div className="design-state">
       {flowReview ? <p>Approved knowledge changed. Submit the flow again in Teach to check it against the current version.</p> : <>
       <p>Knowledge changed. Review your saved proposals against the current version; no new AI request is needed.</p>
@@ -143,12 +159,15 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
     <fieldset disabled={saving} className="space-y-4 border-0 p-0 m-0">
       {proposals.length > 0 && <div className="design-table workspace-table-scroll" role="region" aria-label="Knowledge proposals" tabIndex={0}>
         <table aria-label="Knowledge review proposals"><thead><tr><th scope="col">Knowledge</th><th scope="col">Category</th><th scope="col">Information type</th><th scope="col">Status</th>{editable && <th scope="col">Actions</th>}</tr></thead>
-        <tbody>{proposals.map((item, index) => <tr key={item.claim.claim_id} aria-label={`Proposal ${index + 1}`}>
+        <tbody>{proposals.map((item, index) => {
+          const isBusinessFlow = item.claim.claim_id.startsWith("FLOW_");
+          return <tr key={item.claim.claim_id} aria-label={`Proposal ${index + 1}`}>
         <td className="min-w-64 space-y-2">
         <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.claim.statement}</p>
-        <details><summary>Source excerpt</summary><blockquote className="[overflow-wrap:anywhere]">{item.claim.quote}</blockquote><IconAction action="view" label="Inspect source" onClick={() => onInspect(item.claim.source_id)} /></details>
+        {(!isBusinessFlow || item.claim.quote !== item.claim.statement) && <details><summary>Source excerpt</summary><blockquote className="[overflow-wrap:anywhere]">{item.claim.quote}</blockquote><IconAction action="view" label="Inspect source" onClick={() => onInspect(item.claim.source_id)} /></details>}
         {item.claim.segment_index !== null && <p>Transcript segment {item.claim.segment_index + 1}</p>}
-        {item.decision === "clarify" && <p>Use the source evidence to clarify, then approve or reject.</p>}
+        {isBusinessFlow && flowReview && <BusinessFlowEvidence review={flowReview} proposed={item.claim.statement} />}
+        {item.decision === "clarify" && <p>{isBusinessFlow ? "Review the flow to clarify, then approve or reject." : "Use the source evidence to clarify, then approve or reject."}</p>}
         {editable && item.decision !== "rejected" && (item.decision === "clarify" || item.clarification_question) && <div className="space-y-2">
           <label className="block">Clarification question<textarea aria-label="Clarification question" className="border rounded w-full" maxLength={1000} value={item.clarification_question || ""} onChange={event => update(item.claim.claim_id, { clarification_question: event.target.value, decision: "clarify" })} /></label>
           <label className="block">Clarification answer<textarea aria-label="Clarification answer" className="border rounded w-full" maxLength={2000} value={item.clarification_answer || ""} onChange={event => update(item.claim.claim_id, { clarification_answer: event.target.value, decision: "clarify" })} /></label>
@@ -171,12 +190,13 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
           {item.decision === "confirmed" ? "Approved" : item.decision === "clarify" ? "Needs clarification" : item.decision}
         </DesignBadge></td>
         {editable && <td><div className="flex w-max items-center gap-2">
-          <IconAction action="approve" label="Approve proposal" disabled={flowConflict} onClick={() => update(item.claim.claim_id, { decision: "confirmed" })} />
-          {!item.claim.claim_id.startsWith("FLOW_") && <IconAction action="edit" label="Edit" onClick={() => setEditId(editId === item.claim.claim_id ? null : item.claim.claim_id)} />}
+          <IconAction action="approve" label="Approve proposal" disabled={isBusinessFlow && flowConflict} onClick={() => update(item.claim.claim_id, { decision: "confirmed" })} />
+          {!isBusinessFlow && <IconAction action="edit" label="Edit" onClick={() => setEditId(editId === item.claim.claim_id ? null : item.claim.claim_id)} />}
           <IconAction action="reject" label="Reject" onClick={() => update(item.claim.claim_id, { decision: "rejected" }, session.proposals.find(proposal => proposal.claim.claim_id === item.claim.claim_id)?.claim)} />
           <IconAction action="clarify" label="Clarify" onClick={() => update(item.claim.claim_id, { decision: "clarify" })} />
         </div></td>}
-      </tr>)}</tbody></table></div>}
+      </tr>;
+      })}</tbody></table></div>}
       {!noChanges && session.clarification_questions.map(question => <label className="block" key={question}>{question}<textarea aria-label={question} disabled={!editable} className="border rounded w-full" maxLength={2000} value={answers[question] || ""} onChange={event => { edits.current++;setAnswers(current => ({ ...current, [question]: event.target.value })); setDirty(true); setError(""); setSaveNote("Unsaved changes"); }} /></label>)}
     </fieldset>
     {editable && <><p role="status">{saveNote}</p>{noChanges && <p>No changes selected.</p>}
@@ -198,3 +218,4 @@ export default function TrainingReview({ initial, base, canApprove, onSession, o
     {error && <p role="alert">{error} Your saved review is retained. Use Refresh status before further actions.</p>}
   </section>;
 }
+
