@@ -6,6 +6,7 @@ from pydantic import Field, StringConstraints
 from app.models.approved_visual_run import Contract, RequestKey
 
 Verdict = Literal["passed", "failed", "blocked", "needs_review", "cancelled"]
+ManualStepResult = Literal["passed", "failed", "blocked", "not_run"]
 ExpectationId = Annotated[str, StringConstraints(pattern=r"^(step|assertion):[0-9]{1,2}$", max_length=12)]
 
 
@@ -15,6 +16,7 @@ class ManualResultInput(Contract):
     idempotency_key: RequestKey
     actual_result: str = Field(min_length=1, max_length=5000)
     verdict: Verdict
+    step_results: list[ManualStepResult] | None = Field(default=None, min_length=1, max_length=40)
     verified_expectation_ids: list[ExpectationId] = Field(default_factory=list, max_length=80)
     environment_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
 
@@ -29,6 +31,7 @@ class TestResult(Contract):
     adapter: str
     lifecycle: Literal["completed", "cancelled"]
     verdict: Verdict
+    step_results: list[ManualStepResult] | None = None
     actual_result: str
     verified_expectation_ids: list[str]
     specification: dict

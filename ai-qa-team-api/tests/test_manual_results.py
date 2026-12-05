@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException
 import test_test_design_review as design_fixture
 from app.config import settings
 from app.routes import test_result_routes as routes
-from app.services.test_results import TestResults
+from app.services.test_results import TestResults, validate_step_results
 
 class Cursor:
     def __init__(self, rows): self.rows=deepcopy(rows)
@@ -68,6 +68,29 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
         response=await self.record(mode='automated',secret='INPUT_CANARY');self.assertEqual(response.status_code,422);self.assertNotIn('INPUT_CANARY',response.text)
         self.assertEqual((await self.record(actual_result='   ')).status_code,422)
         self.assertEqual(self.db['test_results'].docs,[])
+    async def test_step_results_are_validated_and_saved_against_the_pinned_procedure(self):
+        self.assertEqual((await self.record(step_results=['passed', 'failed'])).status_code,422)
+        self.assertEqual((await self.record(step_results=['blocked'], verdict='failed', verified_expectation_ids=[])).status_code,422)
+        self.assertEqual((await self.record(step_results=['not_run'], verdict='passed', verified_expectation_ids=[])).status_code,422)
+        self.assertEqual((await self.record(step_results=['passed'], verified_expectation_ids=['step:0'])).status_code,422)
+        payload = {'step_results':['blocked'], 'verdict':'blocked', 'verified_expectation_ids':[]}
+        saved = await self.record(**payload)
+        self.assertEqual(saved.status_code,201,saved.text)
+        self.assertEqual(saved.json()['step_results'],['blocked'])
+        self.assertEqual((await self.record(**payload)).json(),saved.json())
+        history=(await self.client.get(self.base+'/cases/TC1')).json()['records']
+        self.assertEqual(history[0]['verdict'],'blocked')
+        self.assertEqual(history[0]['step_results'],['blocked'])
+
+    def test_blocked_takes_precedence_over_failed_with_steps_not_run(self):
+        case={"procedure":[{"expected":"One"},{"expected":"Two"},{"expected":"Three"}]}
+        validate_step_results(["failed","blocked","not_run"],case,"blocked",set())
+        validate_step_results(["passed","failed","not_run"],case,"failed",{"step:0"})
+        validate_step_results(["passed","not_run","not_run"],case,"cancelled",{"step:0"})
+        with self.assertRaises(HTTPException):
+            validate_step_results(["failed","blocked","not_run"],case,"failed",set())
+        with self.assertRaises(HTTPException):
+            validate_step_results(["failed","blocked","not_run"],case,"blocked",{"step:1"})
     async def test_duplicate_submission_and_conflicting_reuse(self):
         responses=await asyncio.gather(self.record(),self.record());self.assertEqual([r.status_code for r in responses],[201,201]);self.assertEqual(responses[0].json()['run_id'],responses[1].json()['run_id']);self.assertEqual(len(self.db['test_results'].docs),1)
         self.assertEqual((await self.record(actual_result='Different')).status_code,409)

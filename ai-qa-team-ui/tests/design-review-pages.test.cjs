@@ -106,6 +106,7 @@ test('test case review hides generated flow checks and keeps the review form',as
  await dialog.getByLabel('Test step 1',{exact:true}).waitFor();
  assert.equal(await dialog.getByRole('region',{name:'Business flow check'}).count(),0);
  assert.equal(await dialog.getByText('Compare with the approved expected result.',{exact:false}).count(),0);
+ assert.equal(await dialog.getByText('Additional outcomes, cleanup and test data (optional)',{exact:true}).count(),0);
 });
 for(const entry of ['scenarios','testcases','scenario viewer'])test(`${entry} uses the page-level generation progress indicator`,async t=>{
  const scenario=entry==='scenarios',viewer=entry==='scenario viewer';

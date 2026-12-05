@@ -35,7 +35,6 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
     role: testcase.role || null, preconditions: testcase.preconditions || [], public_data: testcase.public_data || {},
     procedure: testcase.steps.map(step => ({ instruction: step.description || step.action, expected: step.expected || "" })),
     assertions: testcase.assertions || [], cleanup: testcase.cleanup || [], acceptance_criteria_refs: testcase.acceptance_criteria_refs || [], rule_references: testcase.rule_references || [] });
-  const [data, setData] = useState(JSON.stringify(testcase.public_data || {}, null, 2));
   const [parent, setParent] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
   const [dirty, setDirty] = useState(true);
@@ -85,22 +84,16 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
   if (state?.current_context?.source_context_changed && !acknowledged) blockers.push("Confirm that you reviewed the changed source context.");
   if (assertions.length > 20) blockers.push("Keep additional expected outcomes to 20 lines or fewer.");
   if (clean(design.cleanup).length > 15 || clean(design.preconditions).length > 15) blockers.push("Keep cleanup and preconditions to 15 lines each or fewer.");
-  let publicData: Record<string, string> | null = null;
-  try {
-    const parsed: unknown = JSON.parse(data);
-    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object" || !Object.values(parsed).every(value => typeof value === "string")) throw new Error();
-    publicData = parsed as Record<string, string>;
-  } catch { blockers.push("Test data must be a JSON object containing text values."); }
   const activeVersion = state?.versions.find(version => version.version_id === state.active_version_id);
   const mayApprove = state?.approval_policy?.can_approve ?? canApprove;
   const adminOnly = state?.approval_policy?.admin_only ?? true;
   const candidate = state?.versions.find(version => version.version_id === approvalId && version.status === "draft") || state?.versions.find(version => version.status === "draft");
 
   async function save() {
-    if (blockers.length || !publicData) throw new Error("Resolve the listed items before saving.");
+    if (blockers.length) throw new Error("Resolve the listed items before saving.");
     const content = { ...design, preconditions: clean(design.preconditions), assertions,
       cleanup: clean(design.cleanup), acceptance_criteria_refs: clean(design.acceptance_criteria_refs), rule_references: clean(design.rule_references),
-      public_data: Object.entries(publicData).map(([name, value]) => ({ name, value })) };
+      public_data: Object.entries(design.public_data).map(([name, value]) => ({ name, value })) };
     const fingerprint = JSON.stringify([content, parent, acknowledged, state?.current_context]);
     if (saveKey.current?.fingerprint !== fingerprint) saveKey.current = { fingerprint, key: crypto.randomUUID().replaceAll("-", "") };
     const version: Version = await post(base, { case: content, parent_version_id: parent, acknowledge_source_changes: acknowledged, idempotency_key: saveKey.current.key });
@@ -108,7 +101,7 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
     setMessage("Draft saved. Review the saved steps and expected results below, then approve the test case.");
   }
   function copy(version: Version, forApproval = false) {
-    setDesign(version.case); setData(JSON.stringify(version.case.public_data, null, 2)); setParent(state?.active_version_id || null);
+    setDesign(version.case); setParent(state?.active_version_id || null);
     setAcknowledged(false); setReviewed(false); setDirty(!forApproval); setApprovalId(version.version_id); saveKey.current = null;
   }
   async function download(version: Version, format: "json" | "text") {
@@ -147,13 +140,6 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
         {rules.map(rule => <label className="review-choice" key={rule.claim_id}><input type="checkbox" checked={design.rule_references.includes(rule.claim_id)} disabled={!design.rule_references.includes(rule.claim_id) && design.rule_references.length >= 30} onChange={event => update({ rule_references: event.target.checked ? [...design.rule_references, rule.claim_id] : design.rule_references.filter(id => id !== rule.claim_id) })} /><span>{rule.statement}</span></label>)}
         {unavailableRules.length > 0 && <div><p>Some existing rule links are unavailable in the approved knowledge version.</p><button className="workspace-button" onClick={() => update({ rule_references: design.rule_references.filter(id => !unavailableRules.includes(id)) })}>Remove unavailable rule links</button></div>}
       </fieldset>}
-      <details><summary>Additional outcomes, cleanup and test data (optional)</summary><div className="space-y-3 mt-3">
-        <p>These fields are optional. Every step still requires an expected result.</p>
-        <label className="block">Additional expected outcomes (one per line)<textarea className="border rounded w-full p-2" value={design.assertions.join("\n")} onChange={event => update({ assertions: event.target.value.split("\n") })} /></label>
-        <label className="block">Cleanup / restore state (one per line)<textarea className="border rounded w-full p-2" value={design.cleanup.join("\n")} onChange={event => update({ cleanup: event.target.value.split("\n") })} /></label>
-        <p>Describe any data cleanup needed, or leave blank.</p>
-        <label className="block">Test data (JSON text values; no secrets)<textarea className="border rounded w-full p-2" rows={3} value={data} maxLength={10000} onChange={event => { setData(event.target.value); setDirty(true); setReviewed(false); }} /></label>
-      </div></details>
       {state?.current_context?.source_context_changed && <label className="review-choice"><input type="checkbox" checked={acknowledged} onChange={event => { setAcknowledged(event.target.checked); setDirty(true); setReviewed(false); }} />I reviewed copied content against changed approved knowledge and story analysis.</label>}
       {blockers.length > 0 && <div className="design-guide" role="status"><strong>Before saving</strong><ul>{blockers.map(item => <li key={item}>{item}</li>)}</ul></div>}
       <button className="workspace-button workspace-primary" disabled={busy || blockers.length > 0} onClick={() => void action(save)}>Save test case draft</button>
@@ -164,8 +150,9 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
         <p>{candidate.case.title}{candidate.stale ? " · source changed; save a reviewed successor draft" : " · saved draft"}</p>
         {dirty ? <button className="workspace-button" disabled={busy} onClick={() => copy(candidate, true)} aria-label="Review saved draft">Review</button> : <>
           <ol className="list-decimal pl-6">{candidate.case.procedure.map((step, index) => <li key={index}><p>{step.instruction}</p><p>Expected: {step.expected}</p></li>)}</ol>
-          <p>Additional outcomes: {candidate.case.assertions.join("; ") || "None"}</p><p>Acceptance-criteria links: {candidate.case.acceptance_criteria_refs.join("; ") || "None selected"}</p>
-          <details><summary>All saved fields</summary><pre className="whitespace-pre-wrap text-sm">{JSON.stringify(candidate.case, null, 2)}</pre></details>
+          <p>Acceptance-criteria links: {candidate.case.acceptance_criteria_refs.join("; ") || "None selected"}</p>
+          <details><summary>Saved review fields</summary><pre className="whitespace-pre-wrap text-sm">{JSON.stringify(candidate.case,
+            (key, value) => ["assertions", "cleanup", "public_data"].includes(key) ? undefined : value, 2)}</pre></details>
           {mayApprove && <label className="review-choice"><input type="checkbox" disabled={busy || candidate.stale} checked={reviewed} onChange={event => setReviewed(event.target.checked)} />I reviewed the saved test steps, expected results and source links.</label>}
         </>}
       </>}
