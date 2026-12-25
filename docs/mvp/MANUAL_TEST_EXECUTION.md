@@ -17,8 +17,8 @@ creation with Release/Cycle notes. This is manual testing, not browser automatio
    Execution → enter a title and Release/Cycle details. Only Manual mode is exposed.
 5. Test Execution pins every approved version and its specification. Record a
    result for each step, then enter the actual observations. Blocked takes
-   precedence over Fail. Passed requires Pass on every step and explicit
-   confirmation of any additional approved expectations. Mark skipped steps
+   precedence over Fail. Passed requires Pass on every step. Saving Passed
+   confirms all displayed approved expectations. Mark skipped steps
    Not run. An incomplete test without a failed or blocked step can be saved
    explicitly as Needs review or Cancelled. Older attempts retain their original
    case-level verdict and any existing verified expectations.
