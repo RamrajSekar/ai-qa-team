@@ -36,6 +36,7 @@ export interface Environment {
 
   default_browser: BrowserType;
   default_headed: boolean;
+  capture_failure_snapshot?: boolean;
   default_timeout_ms: number;
 }
 
@@ -58,5 +59,6 @@ export interface EnvironmentFormState {
 
   default_browser: BrowserType;
   default_headed: boolean;
+  capture_failure_snapshot: boolean;
   default_timeout_ms: number;
 }

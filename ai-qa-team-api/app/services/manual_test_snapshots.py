@@ -1,5 +1,6 @@
 """Private, user-reviewed screenshot evidence for executions and saved results."""
-from base64 import b64encode
+from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
 from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
@@ -14,6 +15,7 @@ from app.services.approved_visual_run import digest
 COLLECTION = "manual_test_snapshots"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_IMAGES = 3
+MAX_AUTOMATIC_BASE64 = 32_768
 IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
 
 
@@ -35,11 +37,30 @@ def sanitize_snapshot(data, media_type):
     return output.getvalue(), pixels.width, pixels.height
 
 
+def automatic_snapshot(item, checks):
+    if not isinstance(item, dict):
+        return None
+    step, png = item.get("step"), item.get("png")
+    if (not isinstance(step, str) or not step.startswith("step:") or checks.get(step) != "failed"
+            or not isinstance(png, str) or not 0 < len(png) <= MAX_AUTOMATIC_BASE64):
+        return None
+    try:
+        data, width, height = sanitize_snapshot(b64decode(png, validate=True), "image/png")
+    except (Base64Error, ValueError, HTTPException):
+        return None
+    if len(data) > MAX_AUTOMATIC_BASE64 or width > 400 or height > 100:
+        return None
+    return {"snapshot_id": sha256(f"automatic:{step}:".encode() + data).hexdigest(), "media_type": "image/png", "size_bytes": len(data),
+            "width": width, "height": height, "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            "source": "automatic", "step": step, "data": data}
+
+
 class ManualTestSnapshots:
     def __init__(self, database, project_id, execution_id, run_id, case_id=None):
         self.db = database
         self.scope = {"project_id": project_id, "execution_id": execution_id, "run_id": run_id}
         self.case_id = case_id
+        self.automatic = None
         if case_id is not None:
             self.scope["case_id"] = case_id
         self.target = {"_id": digest(self.scope), **self.scope}
@@ -50,11 +71,13 @@ class ManualTestSnapshots:
         if self.case_id is not None:
             parent = await self.db["manual_test_executions"].find_one(
                 {**execution, "manifest.mode": "automated", "lifecycle": "completed"},
-                {"manifest.cases.testcase_id": 1, "case_runs.verdict": 1, "dispatch_requested_by": 1},
+                {"manifest.cases.testcase_id": 1, "case_runs.verdict": 1, "case_runs.automatic_snapshot": 1,
+                 "dispatch_requested_by": 1},
             )
             if parent and parent.get("dispatch_requested_by"):
                 for case, result in zip(parent["manifest"]["cases"], parent["case_runs"]):
                     if case["testcase_id"] == self.case_id and result.get("verdict") in {"failed", "blocked", "needs_review"}:
+                        self.automatic = result.get("automatic_snapshot")
                         return
             raise HTTPException(404, "Automated case result not found in this execution.")
         parent = await self.db["manual_test_executions"].find_one(execution, {"_id": 1, "manifest.mode": 1})
@@ -67,7 +90,10 @@ class ManualTestSnapshots:
 
     async def list(self):
         document = await self.collection.find_one(self.target, {"_id": 0, "items.data": 0})
-        return document["items"] if document else []
+        items = document["items"] if document else []
+        if self.automatic:
+            return [{key: value for key, value in self.automatic.items() if key != "data"}, *items]
+        return items
 
     async def add(self, data, media_type):
         data, width, height = sanitize_snapshot(data, media_type)
@@ -95,12 +121,15 @@ class ManualTestSnapshots:
         )
         if updated.modified_count:
             return metadata
-        for item in await self.list():
+        document = await self.collection.find_one(self.target, {"_id": 0, "items.data": 0})
+        for item in document["items"] if document else []:
             if item["snapshot_id"] == snapshot_id:
                 return item
         raise HTTPException(409, f"Each execution or saved result supports up to {MAX_IMAGES} snapshots.")
 
     async def image(self, snapshot_id):
+        if self.automatic and self.automatic["snapshot_id"] == snapshot_id:
+            return {"media_type": self.automatic["media_type"], "base64": b64encode(self.automatic["data"]).decode("ascii")}
         document = await self.collection.find_one(
             {**self.target, "items.snapshot_id": snapshot_id}, {"_id": 0, "items.$": 1},
         )

@@ -29,6 +29,7 @@ class ProjectEnvironment(BaseModel):
 
     default_browser: Literal["chromium", "firefox", "webkit"] = "chromium"
     default_headed: bool = False
+    capture_failure_snapshot: bool = False
     default_timeout_ms: int = 10000
 
     variables: Dict[str, Any] = Field(default_factory=dict)

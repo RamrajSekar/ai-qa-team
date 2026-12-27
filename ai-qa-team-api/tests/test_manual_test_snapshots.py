@@ -1,4 +1,5 @@
 import unittest
+from base64 import b64encode
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -8,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image, PngImagePlugin
 
 from app.routes import test_result_routes as routes
-from app.services.manual_test_snapshots import COLLECTION, MAX_BYTES, ManualTestSnapshots, sanitize_snapshot
+from app.services.manual_test_snapshots import COLLECTION, MAX_BYTES, ManualTestSnapshots, automatic_snapshot, sanitize_snapshot
 
 EXECUTION = "e" * 32
 RUN = "a" * 32
@@ -89,6 +90,27 @@ class ManualSnapshotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(self.path, params={"case_id": "TC2"})).status_code, 404)
             self.assertEqual((await self.client.get(self.path, params={"case_id": "TC1", "run_id": RUN})).status_code, 422)
         executions.find_one_and_update.assert_not_awaited()
+
+    async def test_automatic_snapshot_metadata_and_bytes_use_authorized_case_routes(self):
+        item = {"step": "step:1", "png": b64encode(screenshot()).decode()}
+        self.assertIsNone(automatic_snapshot(item, {"step:1": "needs_review"}))
+        self.assertIsNone(automatic_snapshot({**item, "png": "invalid"}, {"step:1": "failed"}))
+        snapshot = automatic_snapshot(item, {"step:1": "failed"})
+        self.assertNotIn(b"embedded source metadata", snapshot["data"])
+        self.db["manual_test_executions"].find_one.return_value = {
+            "manifest": {"cases": [{"testcase_id": "TC1"}]},
+            "case_runs": [{"verdict": "failed", "automatic_snapshot": snapshot}],
+            "dispatch_requested_by": "member",
+        }
+        self.images.find_one.return_value = None
+        with patch.object(routes, "project_automation_available", return_value=True):
+            listed = await self.client.get(self.path, params={"case_id": "TC1"})
+            self.assertEqual(listed.status_code, 200)
+            self.assertNotIn("data", listed.json()["snapshots"][0])
+            self.assertEqual(listed.json()["snapshots"][0]["source"], "automatic")
+            image = await self.client.get(f'{self.path}/{snapshot["snapshot_id"]}', params={"case_id": "TC1"})
+            self.assertEqual(image.json()["base64"], b64encode(snapshot["data"]).decode())
+            self.assertEqual((await self.client.get(self.path, params={"case_id": "TC2"})).status_code, 404)
 
     async def test_rejects_invalid_and_oversized_uploads(self):
         for media_type, data, status in (

@@ -9,7 +9,10 @@ import ManualSnapshotDialog from "./ManualSnapshotDialog";
 type Case = { testcase_id: string; issues: string[]; specification: { case: {
   title: string; procedure: { instruction: string; expected: string }[]; assertions?: string[];
 } } };
-type CaseRun = { verdict: string | null; checks: Record<string, string>; reason?: string; step_reasons?: Record<string, string> };
+type CaseRun = {
+  verdict: string | null; checks: Record<string, string>; reason?: string;
+  step_reasons?: Record<string, string>; automatic_snapshot_available?: boolean;
+};
 
 export interface AutomatedExecution {
   execution_id: string;
@@ -101,7 +104,7 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
               {execution.lifecycle === "completed" && !item.issues.length &&
                 ["failed", "blocked", "needs_review"].includes(run?.verdict || "") &&
                 <button type="button" className="workspace-button mt-2" onClick={() => setSnapshotCaseId(item.testcase_id)}>
-                  Attach or view snapshots
+                  {run.automatic_snapshot_available ? "View failure snapshot" : "Attach or view snapshots"}
                 </button>}
             </td>
             <td>

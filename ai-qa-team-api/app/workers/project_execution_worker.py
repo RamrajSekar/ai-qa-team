@@ -66,6 +66,7 @@ async def private_payload(db, row, case):
         payload["credentials"] = {"username": credential["username"], "password": password}
     if browser == "local":
         payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver, headed=saved.get("headed") is True)
+        payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
     else:
         payload["provider"] = {"username": settings.browserstack_username, "access_key": settings.browserstack_access_key,
                                "proxy": settings.project_automation_browserstack_proxies[host]}
@@ -132,6 +133,7 @@ class ProjectExecutionWorker:
         reason = None
         checks = {}
         step_reasons = {}
+        failure_evidence = {}
         remote = None
         interrupted = False
 
@@ -163,7 +165,8 @@ class ProjectExecutionWorker:
             cleanup = False
             async with asyncio.timeout(90):
                 checks, cleanup = await OrangeHRMWorker.execute(payload, checkpoint, session_event,
-                                                               runner=RUNNER, check_keys=keys, sign_in_details=step_reasons)
+                                                               runner=RUNNER, check_keys=keys, sign_in_details=step_reasons,
+                                                               failure_evidence=failure_evidence)
         except asyncio.CancelledError:
             interrupted = True
             reason = "Worker interrupted. Browser actions are never replayed."
@@ -194,13 +197,16 @@ class ProjectExecutionWorker:
                 else:
                     verdict = "blocked"
                 cases[index] = {"verdict": verdict, "checks": checks, "reason": reason, "step_reasons": step_reasons}
+                if verdict == "failed" and failure_evidence:
+                    cases[index]["automatic_snapshot"] = failure_evidence
                 if not cleanup or interrupted:
                     cases = pending_outcomes(cases, "needs_review", "Execution stopped before this case started.")
                 next_state = "queued" if any(case["verdict"] is None for case in cases) else "completed"
                 await self.rows.update_one({**fence, "lifecycle": "running"},
                     {"$set": {"lifecycle": next_state, "case_runs": cases}})
                 cancelled = list(active["case_runs"])
-                cancelled[index] = {**cases[index], "verdict": "cancelled"}
+                cancelled[index] = {**{key: value for key, value in cases[index].items() if key != "automatic_snapshot"},
+                                    "verdict": "cancelled"}
                 await self.rows.update_one({**fence, "lifecycle": "cancelling"}, {"$set": {
                     "lifecycle": "cancelled", "case_runs": pending_outcomes(cancelled, "cancelled", "Execution cancelled."),
                 }})

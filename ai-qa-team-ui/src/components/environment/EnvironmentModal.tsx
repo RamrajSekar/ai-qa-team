@@ -46,6 +46,7 @@ function EnvironmentEditor({ onClose, mode, projectId, env, onSaved }: ModalProp
     variables: initial?.variables || {},
     default_browser: initial?.default_browser || "chromium",
     default_headed: initial?.default_headed || false,
+    capture_failure_snapshot: initial?.capture_failure_snapshot || false,
     default_timeout_ms: initial?.default_timeout_ms || 10000,
     revision: initial?.revision,
   }));
@@ -300,6 +301,12 @@ function TabExecution({ form, updateField }: TabProps) {
           />
         </div>
       </div>
+      <label className="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" checked={form.capture_failure_snapshot}
+          onChange={event => updateField("capture_failure_snapshot", event.target.checked)} />
+        Capture snapshot on failed steps
+      </label>
+      <p className="workspace-metadata">Local Chrome can capture the OrangeHRM Dashboard heading. You can upload reviewed login or timeout evidence manually.</p>
     </motion.div>
   );
 }

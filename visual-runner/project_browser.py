@@ -6,18 +6,21 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import threading
+from time import monotonic
 from urllib.parse import quote, urljoin, urlsplit
 
 from robot.api import TestSuite
 from robot.api.deco import keyword, library
 
 from lab.webdriver import DirectWebDriver
-from orangehrm_pilot import ELEMENT_KEY, LOGIN, HostedChrome, OrangeHRMProxy, PilotProxy, element, until
+from orangehrm_pilot import DASHBOARD, ELEMENT_KEY, LOGIN, HostedChrome, OrangeHRMProxy, PilotProxy, element, until
 from workflow_preflight import emit
 
 
 CONTEXT = None
 SIGN_IN_CHECK_SECONDS = 15
+SNAPSHOT_START_LIMIT_SECONDS = 40
+MAX_SNAPSHOT_BASE64 = 32_768
 
 
 class SignInSubmitUnconfirmed(RuntimeError):
@@ -210,9 +213,39 @@ def execute(browser, payload, outcomes, step_reasons=None):
         CONTEXT = None
 
 
+def failure_snapshot(browser, payload, outcomes):
+    if payload.get("capture_failure_snapshot") is not True or payload["browser"] != "local" or payload["url"] != LOGIN:
+        return None
+    failure = next((key for key, result in outcomes.items() if key.startswith("step:") and result == "failed"), None)
+    if not failure or payload["plan"]["steps"][int(failure.split(":")[1])]["action"]["kind"] == "sign_in":
+        return None
+    try:
+        if browser.command("GET", "url") != DASHBOARD:
+            return None
+        credential_fields = browser.command("POST", "elements", {
+            "using": "css selector",
+            "value": "input[type='password'],input[autocomplete='username'],input[name='username']",
+        })
+        if credential_fields != []:
+            return None
+        heading = element(browser, ".oxd-topbar-header-breadcrumb h6")
+        if not heading or browser.command("GET", heading + "/text").strip() != "Dashboard":
+            return None
+        # Keep only the approved static heading. No full-viewport pixels leave the browser.
+        image = browser.command("GET", heading + "/screenshot")
+        if (isinstance(image, str) and 0 < len(image) <= MAX_SNAPSHOT_BASE64
+                and browser.command("GET", "url") == DASHBOARD):
+            return {"step": failure, "png": image}
+    except Exception:
+        pass
+    return None
+
+
 def main():
+    started = monotonic()
     outcomes = {}
     step_reasons = {}
+    snapshot = None
     cleanup = False
     try:
         raw = sys.stdin.buffer.readline(60001)
@@ -245,6 +278,8 @@ def main():
                         lambda: None, telemetry=metrics.update, verbose=False)
                     try:
                         execute(browser, payload, outcomes, step_reasons)
+                        if monotonic() - started < SNAPSHOT_START_LIMIT_SECONDS:
+                            snapshot = failure_snapshot(browser, payload, outcomes)
                     finally:
                         browser.close()
                 finally:
@@ -257,7 +292,7 @@ def main():
             if outcome == "not_run":
                 outcomes[identity] = "needs_review"
                 break
-    emit({"event": "result", "checks": outcomes, "cleanup": cleanup, "step_reasons": step_reasons})
+    emit({"event": "result", "checks": outcomes, "cleanup": cleanup, "step_reasons": step_reasons, "snapshot": snapshot})
 
 
 if __name__ == "__main__":

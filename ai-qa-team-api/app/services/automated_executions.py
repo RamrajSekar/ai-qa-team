@@ -146,6 +146,7 @@ class AutomatedExecutions:
             raise HTTPException(422, "Select each case once.")
         env = await self.db["environments"].find_one({"project_id": project, "env_id": payload.environment_id},
             {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "revision": 1, "default_headed": 1,
+             "capture_failure_snapshot": 1,
              "credentials.role": 1, "credentials.password_configured": 1, "credentials.credential_id": 1})
         if not env:
             raise HTTPException(404, "Environment not found in this project.")
@@ -169,6 +170,7 @@ class AutomatedExecutions:
                     "credential_role": payload.credential_role, "environment": {"host": host, **{key: env.get(key) for key in
                         ("env_id", "name", "env_type", "base_url", "revision")}}}
         selection["environment"]["headed"] = payload.browser == "local" and env.get("default_headed") is True
+        selection["environment"]["capture_failure_snapshot"] = payload.browser == "local" and env.get("capture_failure_snapshot") is True
         return selection, cases
 
     async def change_mode(self, project, execution_id, actor, selection):

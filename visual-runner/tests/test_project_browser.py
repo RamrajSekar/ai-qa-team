@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from project_browser import BrowserCase, LOGIN, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, main
+from project_browser import BrowserCase, DASHBOARD, LOGIN, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, main
 
 
 class ControlledBrowser:
@@ -28,6 +28,33 @@ class ControlledBrowser:
 
 
 class ProjectBrowserTests(unittest.TestCase):
+    def test_failure_snapshot_only_captures_the_known_static_dashboard_heading(self):
+        browser = ControlledBrowser("Dashboard")
+        payload = {"browser": "local", "url": LOGIN, "capture_failure_snapshot": True,
+                   "plan": {"steps": [{"action": {"kind": "open"}}]}}
+        with (patch.object(browser, "command", side_effect=[DASHBOARD, [], "Dashboard", "image", DASHBOARD]) as command,
+              patch("project_browser.element", return_value="element/heading")):
+            self.assertEqual(failure_snapshot(browser, payload, {"step:0": "failed"}),
+                             {"step": "step:0", "png": "image"})
+            command.assert_any_call("GET", "element/heading/screenshot")
+            self.assertNotIn(("GET", "screenshot"), [call.args for call in command.call_args_list])
+
+    def test_failure_snapshot_skips_disabled_capture_sign_in_timeouts_and_login_screens(self):
+        browser = ControlledBrowser("Login")
+        browser.location = LOGIN
+        payload = {"browser": "local", "url": LOGIN, "capture_failure_snapshot": True,
+                   "plan": {"steps": [{"action": {"kind": "sign_in"}}]}}
+        self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "needs_review"}))
+        self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
+        payload["plan"]["steps"][0]["action"]["kind"] = "open"
+        self.assertIsNone(failure_snapshot(browser, {**payload, "capture_failure_snapshot": False}, {"step:0": "failed"}))
+        self.assertEqual(browser.commands, [])
+        self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
+        self.assertEqual(browser.commands, [("GET", "url")])
+        with patch.object(browser, "command", side_effect=[DASHBOARD, [{"credential-field": True}]]) as command:
+            self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
+            self.assertEqual(command.call_count, 2)
+
     def test_local_browser_uses_pinned_visibility_and_defaults_to_headless(self):
         for visibility, expected in (({"headed": True}, True), ({}, False)):
             with self.subTest(visibility=visibility):

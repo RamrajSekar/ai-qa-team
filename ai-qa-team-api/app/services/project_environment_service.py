@@ -41,6 +41,8 @@ def prepare_document(env, env_id, existing=None):
         if not token and env.auth_type == existing.get("auth_type"):
             token = secrets.get("auth_token")
     document = env.model_dump(exclude={"env_id", "credentials", "clear_auth_token"})
+    if "capture_failure_snapshot" not in env.model_fields_set:
+        document["capture_failure_snapshot"] = existing.get("capture_failure_snapshot") is True
     document.update({"project_id": existing.get("project_id", env.project_id), "env_id": env_id,
                      "credentials": credentials, "auth_token": None, "auth_token_configured": bool(token),
                      "revision": existing.get("revision", 0) + 1})

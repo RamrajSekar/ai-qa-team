@@ -124,7 +124,8 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.db["manual_test_executions"].docs[0]["mode_locked"])
 
     async def test_production_api_can_queue_local_without_local_binaries(self):
-        self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2, default_headed=True)
+        self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2,
+                                              default_headed=True, capture_failure_snapshot=True)
         version = {"version_id": self.version["version_id"], "content_digest": "approved-digest", "case": {
             "title": "Open the login form",
             "procedure": [{"instruction": "Open the environment URL", "expected": "The login form is visible"}],
@@ -160,13 +161,21 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
             execution = self.base + "/executions/" + created.json()["execution_id"]
             detail = (await self.client.get(execution)).json()
             self.assertTrue(detail["manifest"]["environment"]["headed"])
+            self.assertTrue(detail["manifest"]["environment"]["capture_failure_snapshot"])
             row = self.db["manual_test_executions"].docs[0]
             with (patch("app.workers.project_execution_worker.authorize"),
                   patch("app.workers.project_execution_worker.worker_browser_configured", return_value=True)):
-                self.assertTrue((await private_payload(self.db, row, row["manifest"]["cases"][0]))["headed"])
+                worker_input = await private_payload(self.db, row, row["manifest"]["cases"][0])
+                self.assertTrue(worker_input["headed"])
+                self.assertTrue(worker_input["capture_failure_snapshot"])
             result = await self.client.post(execution + "/start", json={"manifest_digest": detail["manifest_digest"]})
             self.assertEqual(result.status_code, 202, result.text)
             self.assertEqual(result.json()["lifecycle"], "queued")
+            self.db["manual_test_executions"].docs[0]["case_runs"][0]["automatic_snapshot"] = {"data": b"PRIVATE_PIXEL_CANARY"}
+            result = await self.client.get(execution)
+            self.assertEqual(result.status_code, 200)
+            self.assertNotIn("PRIVATE_PIXEL_CANARY", result.text)
+            self.assertTrue(result.json()["case_runs"][0]["automatic_snapshot_available"])
     async def test_results_are_append_only_and_do_not_edit_specification(self):
         before=deepcopy(self.db['test_design_documents'].docs)
         self.assertEqual((await self.record()).status_code,201)
