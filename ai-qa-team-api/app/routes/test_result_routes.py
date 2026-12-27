@@ -28,9 +28,14 @@ SnapshotId = Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
 
 async def snapshot_scope(project_id: str, execution_id: RunId, response: Response,
                          run_id: str | None = Query(None, pattern=r"^[0-9a-f]{32}$"),
+                         case_id: str | None = Query(None, pattern=r"^[A-Za-z0-9_-]{1,80}$"),
                          user=Depends(get_current_user)):
     await require_project_member(project_id, user)
-    service = ManualTestSnapshots(db, project_id, execution_id, run_id)
+    if case_id and not project_automation_available():
+        raise HTTPException(404, "Automated case results are unavailable.")
+    if case_id and run_id:
+        raise HTTPException(422, "Select one result for the snapshots.")
+    service = ManualTestSnapshots(db, project_id, execution_id, run_id, case_id)
     await service.check_parent()
     response.headers["Cache-Control"] = "private, no-store"
     return service

@@ -131,6 +131,7 @@ class ProjectExecutionWorker:
         cleanup = True
         reason = None
         checks = {}
+        step_reasons = {}
         remote = None
         interrupted = False
 
@@ -162,7 +163,7 @@ class ProjectExecutionWorker:
             cleanup = False
             async with asyncio.timeout(90):
                 checks, cleanup = await OrangeHRMWorker.execute(payload, checkpoint, session_event,
-                                                               runner=RUNNER, check_keys=keys)
+                                                               runner=RUNNER, check_keys=keys, sign_in_details=step_reasons)
         except asyncio.CancelledError:
             interrupted = True
             reason = "Worker interrupted. Browser actions are never replayed."
@@ -172,6 +173,8 @@ class ProjectExecutionWorker:
             reason = "Run stopped. Browser actions are never replayed."
         except HTTPException:
             reason = "The approved case, environment, access, or browser configuration changed."
+        except TimeoutError:
+            reason = "The browser run exceeded its 90-second limit. Browser actions were not replayed."
         except Exception:
             reason = "The worker could not confirm the browser result."
         finally:
@@ -181,7 +184,7 @@ class ProjectExecutionWorker:
                 cases = list(active["case_runs"])
                 if not cleanup:
                     verdict = "needs_review"
-                    reason = "Browser cleanup could not be confirmed."
+                    reason = " ".join(filter(None, (reason, "Browser cleanup could not be confirmed.")))
                 elif checks and all(result == "passed" for result in checks.values()):
                     verdict = "passed"
                 elif "failed" in checks.values():
@@ -190,14 +193,14 @@ class ProjectExecutionWorker:
                     verdict = "needs_review"
                 else:
                     verdict = "blocked"
-                cases[index] = {"verdict": verdict, "checks": checks, "reason": reason}
+                cases[index] = {"verdict": verdict, "checks": checks, "reason": reason, "step_reasons": step_reasons}
                 if not cleanup or interrupted:
                     cases = pending_outcomes(cases, "needs_review", "Execution stopped before this case started.")
                 next_state = "queued" if any(case["verdict"] is None for case in cases) else "completed"
                 await self.rows.update_one({**fence, "lifecycle": "running"},
                     {"$set": {"lifecycle": next_state, "case_runs": cases}})
                 cancelled = list(active["case_runs"])
-                cancelled[index] = {"verdict": "cancelled", "checks": checks, "reason": reason}
+                cancelled[index] = {**cases[index], "verdict": "cancelled"}
                 await self.rows.update_one({**fence, "lifecycle": "cancelling"}, {"$set": {
                     "lifecycle": "cancelled", "case_runs": pending_outcomes(cancelled, "cancelled", "Execution cancelled."),
                 }})

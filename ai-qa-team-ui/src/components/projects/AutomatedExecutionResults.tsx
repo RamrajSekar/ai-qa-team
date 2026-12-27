@@ -4,11 +4,12 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { apiFetch } from "@/utils/api";
 import { DesignBadge } from "./DesignWorkspace";
+import ManualSnapshotDialog from "./ManualSnapshotDialog";
 
 type Case = { testcase_id: string; issues: string[]; specification: { case: {
   title: string; procedure: { instruction: string; expected: string }[]; assertions?: string[];
 } } };
-type CaseRun = { verdict: string | null; checks: Record<string, string>; reason?: string };
+type CaseRun = { verdict: string | null; checks: Record<string, string>; reason?: string; step_reasons?: Record<string, string> };
 
 export interface AutomatedExecution {
   execution_id: string;
@@ -34,6 +35,7 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [snapshotCaseId, setSnapshotCaseId] = useState<string>();
   const active = ["queued", "running", "cancelling"].includes(execution.lifecycle);
   const root = `/projects/${encodeURIComponent(projectId)}`;
   const { manifest } = execution;
@@ -92,15 +94,22 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
           const run = execution.case_runs[index];
           return <tr key={item.testcase_id}>
             <td>{item.specification.case.title}</td>
-            <td><DesignBadge>{label(run?.verdict || "not_run")}</DesignBadge>{run?.reason && <p>{run.reason}</p>}</td>
+            <td><DesignBadge>{label(run?.verdict || "not_run")}</DesignBadge>{run?.reason && <p>{run.reason}</p>}
+              {execution.lifecycle === "completed" && !item.issues.length &&
+                ["failed", "blocked", "needs_review"].includes(run?.verdict || "") &&
+                <button type="button" className="workspace-button mt-2" onClick={() => setSnapshotCaseId(item.testcase_id)}>
+                  Attach or view snapshots
+                </button>}
+            </td>
             <td>
               {item.issues.length > 0 && <ul className="list-disc pl-5">{item.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
               {item.issues.length > 0 && <Link className="design-source-link" href={`${root}/testcases?edit=${encodeURIComponent(item.testcase_id)}`}>Review or edit case</Link>}
-              {run?.verdict === "needs_review" && !item.issues.length && !run.reason &&
+              {run?.verdict === "needs_review" && !item.issues.length && !run.reason && !Object.keys(run.step_reasons || {}).length &&
                 <p>The browser could not confirm a required step or expected result. Review the first step marked Needs review.</p>}
-              <details><summary>Step results</summary>
+              <details open={run?.step_reasons && Object.keys(run.step_reasons).length > 0}><summary>Step results</summary>
                 <ol className="list-decimal space-y-2 pl-5">{item.specification.case.procedure.map((step, stepIndex) => <li key={stepIndex}>
                   <p>{step.instruction}</p><p>Expected: {step.expected}</p><p>{label(run?.checks[`step:${stepIndex}`] || "not_run")}</p>
+                  {run?.step_reasons?.[`step:${stepIndex}`] && <p>{run.step_reasons[`step:${stepIndex}`]}</p>}
                 </li>)}</ol>
                 {item.specification.case.assertions?.map((assertion, assertionIndex) => <p key={assertionIndex}>
                   {assertion} · {label(run?.checks[`assertion:${assertionIndex}`] || "not_run")}
@@ -111,6 +120,8 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
         })}</tbody>
       </table>
     </div>
+    {snapshotCaseId && <ManualSnapshotDialog base={`${root}/test-results/executions/${encodeURIComponent(execution.execution_id)}`}
+      initialRunId="" results={[]} caseId={snapshotCaseId} onClose={() => setSnapshotCaseId(undefined)} />}
     <Link className="design-back-link" href={`${root}/test-execution`}>All test executions</Link>
   </>;
 }

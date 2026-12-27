@@ -1,4 +1,4 @@
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
 import httpx
@@ -8,12 +8,25 @@ from app.config import FeatureFlags, settings
 from app.routes import test_design_routes as routes
 from app.services.automation_preview import LOGIN_URL
 from app.services.orangehrm_automation import RUNS
+from app.workers.orangehrm_automation_worker import sign_in_messages
 from test_visual_specifications import Collection
 
 
 class EnvironmentCollection(Collection):
     async def find_one(self, query, projection=None):
         return await super().find_one(query)
+
+
+class SignInDiagnosticsTests(TestCase):
+    def test_only_approved_reason_codes_for_sign_in_steps_are_publishable(self):
+        checks = {"step:0": "passed", "step:1": "needs_review"}
+        steps = {"step:1"}
+        message = sign_in_messages({"step:1": "dashboard_timeout"}, checks, steps)
+        self.assertIn("15-second", message["step:1"])
+        for reasons in ({"step:0": "dashboard_timeout"}, {"step:1": "sign_in_rejected"},
+                        {"step:1": "arbitrary provider text"}):
+            with self.subTest(reasons=reasons), self.assertRaises(RuntimeError):
+                sign_in_messages(reasons, checks, steps)
 
 
 class OrangeHRMRunTests(IsolatedAsyncioTestCase):

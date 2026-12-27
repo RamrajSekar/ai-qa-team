@@ -277,6 +277,42 @@ test('execution and saved result share the snapshot dialog with independent evid
  assert.deepEqual([...uploads.keys()],['',runId]);
 });
 
+test('automated sign-in explains the timeout and attaches a snapshot to the affected case',async t=>{
+ const {page}=await fixture(t,{projectAutomation:true});
+ const executionId='e'.repeat(32);
+ const endpoint=`/projects/P1/test-results/executions/${executionId}`;
+ const reason='The login was submitted, but the Dashboard heading did not appear within the 15-second check window.';
+ const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,OPTIONS'};
+ let uploadScope;
+ await page.context().route(url=>url.hostname==='feature-api.test' && url.pathname.startsWith(endpoint),async route=>{
+  const request=route.request(), url=new URL(request.url());
+  if(request.method()==='OPTIONS')return route.fulfill({headers,status:204});
+  if(url.pathname.endsWith('/snapshots')){
+   if(request.method()==='POST'){
+    uploadScope=url.searchParams.get('case_id');
+    return route.fulfill({headers,status:201,json:{snapshot_id:'c'.repeat(64),width:1,height:1,size_bytes:68}});
+   }
+   return route.fulfill({headers,json:{snapshots:[],max_images:3,max_bytes:2097152}});
+  }
+  return route.fulfill({headers,json:{
+   execution_id:executionId,lifecycle:'completed',can_run:true,can_change_mode:false,
+   manifest:{title:'Sign-in validation',release_cycle:'Cycle 4',mode:'automated',browser:'local',
+    environment:{name:'QA',env_id:'E1',base_url:'https://qa.example.com/login'},
+    cases:[{testcase_id:'TC1',issues:[],specification:{case:{title:'Sign in',procedure:[{instruction:'Sign in using the selected environment role',expected:'Dashboard is visible'}]}}}]},
+   case_runs:[{verdict:'needs_review',checks:{'step:0':'needs_review'},step_reasons:{'step:0':reason}}],
+  }});
+ });
+ await page.goto(base+'/projects/P1/test-execution?execution='+executionId);
+ await page.getByText(reason,{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Attach or view snapshots'}).click();
+ const dialog=page.getByRole('dialog',{name:'Execution snapshots'});
+ await dialog.getByRole('button',{name:'Upload snapshot'}).waitFor();
+ await dialog.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',
+  buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ZsAAAAASUVORK5CYII=','base64')});
+ await dialog.getByText('Snapshot attached.').waitFor();
+ assert.equal(uploadScope,'TC1');
+});
+
 test('latest execution details appear in History next to Actions',async t=>{
  const {page,results}=await fixture(t,{failedExecution:true});
  results[0].executor_display_name='Fixture Tester';
