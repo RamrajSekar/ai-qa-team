@@ -115,7 +115,7 @@ test('Change mode keeps its controls visible and explains unavailable BrowserSta
  await dialog.getByLabel('Project environment',{exact:true}).selectOption('E1');
  assert.equal(await dialog.getByRole('option',{name:'BrowserStack (unavailable)'}).isDisabled(),true);
  assert.match(await dialog.getByLabel('Browser',{exact:true}).getAttribute('aria-describedby'),/\S/);
- await dialog.getByText(/BrowserStack needs an approved proxy/).waitFor();
+ await dialog.getByText(/BrowserStack is unavailable in this deployment/).waitFor();
  const body=dialog.locator('.workspace-dialog-body');
  assert.equal(await body.evaluate(el=>el.scrollHeight>el.clientHeight),true);
  await body.evaluate(el=>{el.scrollTop=el.scrollHeight;});

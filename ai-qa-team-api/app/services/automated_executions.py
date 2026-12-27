@@ -1,5 +1,7 @@
 """Project-scoped creation and control of approved browser executions."""
 from datetime import datetime, timezone
+from pathlib import Path
+import sys
 from typing import Literal
 from uuid import uuid4
 
@@ -52,18 +54,18 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
-def browser_offered(browser, host):
-    # A Local Chrome worker can connect after the API queues the execution.
-    return browser == "local" or bool(settings.project_automation_browserstack_proxies.get(host))
+def browser_offered(browser):
+    return browser == "local" or settings.project_automation_browserstack_enabled
 
 
-def worker_browser_configured(browser, host=None):
+def worker_browser_configured(browser):
     if not settings.visual_runner_python:
         return False
     if browser == "local":
         return bool(settings.visual_runner_chrome and settings.visual_runner_driver)
-    return bool(settings.browserstack_username and settings.browserstack_access_key
-                and (browser_offered(browser, host) if host is not None else settings.project_automation_browserstack_proxies))
+    return bool(browser_offered(browser) and settings.browserstack_username and settings.browserstack_access_key
+                and sys.platform == "win32" and settings.browserstack_local_binary
+                and Path(settings.browserstack_local_binary).is_file())
 
 
 def summarize(row):
@@ -88,7 +90,7 @@ class AutomatedExecutions:
         choices = []
         for row in rows:
             try:
-                host = target_host(row.get("base_url", ""))
+                target_host(row.get("base_url", ""))
             except HTTPException:
                 continue
             if not row.get("env_id"):
@@ -96,7 +98,7 @@ class AutomatedExecutions:
             choices.append({"env_id": row["env_id"], "name": row.get("name") or row.get("env_type") or row["env_id"],
                 "default_headed": row.get("default_headed") is True,
                 "roles": [item["role"] for item in row.get("credentials", []) if item.get("password_configured")],
-                "browsers": [browser for browser in ("local", "browserstack") if browser_offered(browser, host)]})
+                "browsers": [browser for browser in ("local", "browserstack") if browser_offered(browser)]})
         return choices
 
     async def create(self, project, actor, payload):
@@ -152,7 +154,7 @@ class AutomatedExecutions:
             raise HTTPException(404, "Environment not found in this project.")
         url = env.get("base_url", "")
         host = target_host(url)
-        if not browser_offered(payload.browser, host):
+        if not browser_offered(payload.browser):
             raise HTTPException(409, "The selected browser is unavailable for this environment.")
         credential = next((item for item in env.get("credentials", []) if item.get("role") == payload.credential_role
                            and item.get("password_configured") and item.get("credential_id")), None)

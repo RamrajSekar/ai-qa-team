@@ -47,7 +47,7 @@ export default function ExecutionEnvironmentFields({ projectId, value, onChange,
     </select></label>
     {showBrowserHelp && <div id={browserHelp} className="workspace-metadata">
       {value.browser === "local" && <p>{environment.default_headed ? "Chrome opens on the worker’s desktop." : "Chrome runs headless."}</p>}
-      {browserStackUnavailable && <p>BrowserStack needs an approved proxy for this environment. Ask your platform administrator to configure it.</p>}
+      {browserStackUnavailable && <p>BrowserStack is unavailable in this deployment. Ask your platform administrator about hosted execution.</p>}
     </div>}
     <label>Credential role<select aria-label="Credential role" value={value.credential_role || ""} disabled={disabled || !environment}
       onChange={event => onChange({ ...value, credential_role: event.target.value || null })}>

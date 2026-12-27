@@ -50,7 +50,7 @@ async def private_payload(db, row, case):
     url = saved["base_url"]
     host = target_host(url)
     browser = manifest["browser"]
-    if not worker_browser_configured(browser, host):
+    if not worker_browser_configured(browser):
         raise HTTPException(409, "The browser is unavailable for this environment.")
     plan, issues = compile_case(version["case"], url, host, manifest["credential_role"])
     if issues or plan != case["plan"]:
@@ -69,7 +69,7 @@ async def private_payload(db, row, case):
         payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
     else:
         payload["provider"] = {"username": settings.browserstack_username, "access_key": settings.browserstack_access_key,
-                               "proxy": settings.project_automation_browserstack_proxies[host]}
+                               "tunnel_binary": settings.browserstack_local_binary}
     return payload
 
 
@@ -106,11 +106,6 @@ class ProjectExecutionWorker:
             if not worker_browser_configured(browser):
                 continue
             filters = {"schema_version": POLICY, "lifecycle": "queued", "manifest.browser": browser}
-            if browser == "browserstack":
-                filters["$or"] = [
-                    {"manifest.environment.host": {"$in": list(settings.project_automation_browserstack_proxies)}},
-                    {"manifest.environment.host": {"$exists": False}},
-                ]
             row = await self.rows.find_one(filters, sort=[("queued_at", 1), ("_id", 1)])
             if row and await self.run_case(row, slot_id, now):
                 return True

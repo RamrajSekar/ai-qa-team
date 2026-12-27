@@ -134,7 +134,7 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
               patch.object(settings, "app_env", "production"), patch.object(settings.features, "project_automation", False),
               patch.object(settings, "visual_runner_python", None), patch.object(settings, "visual_runner_chrome", None),
               patch.object(settings, "visual_runner_driver", None),
-              patch.object(settings, "project_automation_browserstack_proxies", {}),
+              patch.object(settings, "project_automation_browserstack_enabled", False),
               patch.object(TestResults, "eligible", return_value=(version, None))):
             environments = self.base + "/automation-environments"
             self.assertEqual((await self.client.get(environments)).status_code, 403)
@@ -176,6 +176,34 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code, 200)
             self.assertNotIn("PRIVATE_PIXEL_CANARY", result.text)
             self.assertTrue(result.json()["case_runs"][0]["automatic_snapshot_available"])
+
+    async def test_browserstack_uses_the_saved_host_without_an_environment_proxy_mapping(self):
+        self.db["environments"].docs[0].update(base_url="https://other.example.com/login", revision=1)
+        version = {"version_id": self.version["version_id"], "content_digest": "approved-digest", "case": {
+            "title": "Open login", "procedure": [{"instruction": "Open the environment URL", "expected": "Login form is visible"}],
+        }}
+        request = {"title": "Hosted check", "release_cycle": "Cycle 1", "environment_id": "E1",
+                   "browser": "browserstack", "idempotency_key": "c" * 32,
+                   "cases": [{"testcase_id": "TC1", "version_id": version["version_id"]}]}
+        with (patch.object(routes, "require_project_admin", routes.require_project_member),
+              patch.object(settings.features, "project_automation", True),
+              patch.object(settings, "project_automation_browserstack_enabled", False),
+              patch.object(settings, "browserstack_local_binary", "managed-tunnel"),
+              patch.object(TestResults, "eligible", return_value=(version, None))):
+            environments = self.base + "/automation-environments"
+            self.assertEqual((await self.client.get(environments)).json()[0]["browsers"], ["local"])
+            self.assertEqual((await self.client.post(self.base + "/executions/automated", json=request)).status_code, 409)
+            settings.project_automation_browserstack_enabled = True
+            self.assertEqual((await self.client.get(environments)).json()[0]["browsers"], ["local", "browserstack"])
+            created = await self.client.post(self.base + "/executions/automated", json=request)
+            self.assertEqual(created.status_code, 201, created.text)
+            row = self.db["manual_test_executions"].docs[0]
+            with (patch("app.workers.project_execution_worker.authorize"),
+                  patch("app.workers.project_execution_worker.worker_browser_configured", return_value=True)):
+                payload = await private_payload(self.db, row, row["manifest"]["cases"][0])
+            self.assertEqual(payload["host"], "other.example.com")
+            self.assertEqual(payload["provider"]["tunnel_binary"], "managed-tunnel")
+            self.assertNotIn("proxy", payload["provider"])
     async def test_results_are_append_only_and_do_not_edit_specification(self):
         before=deepcopy(self.db['test_design_documents'].docs)
         self.assertEqual((await self.record()).status_code,201)

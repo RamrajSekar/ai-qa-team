@@ -206,7 +206,8 @@ class Settings(BaseSettings):
     browserstack_username: str | None = None
     browserstack_access_key: str | None = None
     orangehrm_browserstack_proxy: str | None = None
-    project_automation_browserstack_proxies: dict[str, str] = Field(default_factory=dict)
+    project_automation_browserstack_enabled: bool = False
+    browserstack_local_binary: str | None = None
 
     session_secret_key: str
     jwt_secret_key: str
