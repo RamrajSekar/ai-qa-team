@@ -1,12 +1,16 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
+from pydantic import Field
+from starlette.concurrency import run_in_threadpool
 
 from app.db.connection import db
 from app.models.test_result import ManualResultInput, ManualExecutionInput
+from app.models.approved_visual_run import Contract
 from app.routes.approved_visual_runs import actor_id
 from app.services.test_results import TestResults
-from app.services.automated_executions import AutomationReadinessInput, AutomatedExecutionInput, AutomatedExecutions, ExecutionModeInput, StartExecutionInput
+from app.services.automated_executions import EXECUTIONS, AutomationReadinessInput, AutomatedExecutionInput, AutomatedExecutions, ExecutionModeInput, StartExecutionInput, utcnow
+from app.services import github_browserstack
 from app.services.project_browser_plan import available as project_automation_available
 from app.services.manual_test_snapshots import IMAGE_FORMATS, MAX_BYTES, MAX_IMAGES, ManualTestSnapshots
 from app.utils.auth_dependency import get_current_user
@@ -24,6 +28,52 @@ router = APIRouter(prefix="/projects/{project_id}/test-results", tags=["Manual t
 
 RunId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 SnapshotId = Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
+CheckId = Annotated[str, Field(pattern=r"^(step|assertion):[0-9]{1,3}$")]
+State = Literal["passed", "failed", "blocked", "needs_review", "not_run"]
+
+
+class GithubBrowserReport(Contract):
+    checks: dict[CheckId, State] = Field(max_length=100)
+    step_reasons: dict[CheckId, Annotated[str, Field(max_length=50)]] = Field(max_length=50)
+    cleanup: bool
+
+
+class BrowserSession(Contract):
+    session_id: str = Field(pattern=r"^[A-Za-z0-9-]{1,128}$")
+
+
+async def github_worker(project_id: str, authorization: Annotated[str | None, Header()] = None):
+    return await run_in_threadpool(github_browserstack.verified_run, project_id, authorization)
+
+
+@router.post("/executions/{execution_id}/github/claim")
+async def claim_github_execution(project_id: str, execution_id: RunId, response: Response, run_id=Depends(github_worker)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await github_browserstack.claim(db, db[EXECUTIONS], github_browserstack.scope_for(project_id, execution_id), run_id)
+
+
+@router.post("/executions/{execution_id}/github/session", status_code=204)
+async def register_github_browser(project_id: str, execution_id: RunId, payload: BrowserSession, run_id=Depends(github_worker)):
+    scope = github_browserstack.scope_for(project_id, execution_id)
+    updated = await db[EXECUTIONS].update_one({**scope, "github_run_id": run_id, "execution_token": run_id,
+        "lease_expires_at": {"$gt": utcnow()}, "lifecycle": {"$in": ["running", "cancelling"]},
+        "remote_session_id": {"$in": [None, payload.session_id]}}, {"$set": {"remote_session_id": payload.session_id}})
+    if not updated.matched_count:
+        raise HTTPException(409, "The execution lease expired.")
+
+
+@router.get("/executions/{execution_id}/github/active", status_code=204)
+async def check_github_execution(project_id: str, execution_id: RunId, run_id=Depends(github_worker)):
+    scope = github_browserstack.scope_for(project_id, execution_id)
+    if not await db[EXECUTIONS].find_one({**scope, "github_run_id": run_id, "execution_token": run_id,
+            "lease_expires_at": {"$gt": utcnow()}, "lifecycle": "running"}, {"_id": 1}):
+        raise HTTPException(409, "Execution stopped.")
+
+
+@router.post("/executions/{execution_id}/github/finish", status_code=204)
+async def finish_github_execution(project_id: str, execution_id: RunId, payload: GithubBrowserReport,
+                                  run_id=Depends(github_worker)):
+    await github_browserstack.finish(db, db[EXECUTIONS], github_browserstack.scope_for(project_id, execution_id), run_id, payload)
 
 
 async def snapshot_scope(project_id: str, execution_id: RunId, response: Response,
@@ -176,6 +226,8 @@ async def change_execution_mode(project_id: str, execution_id: RunId, payload: E
 async def execution(project_id: str, execution_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")], response: Response, user=Depends(get_current_user)):
     access = await require_project_member(project_id, user)
     response.headers["Cache-Control"] = "private, no-store"
+    if project_automation_available():
+        await github_browserstack.expire(db[EXECUTIONS], github_browserstack.scope_for(project_id, execution_id))
     result = await TestResults(db).execution(project_id, execution_id)
     admin = bool(access and access[1].get("role") == "ADMIN")
     if result["manifest"].get("mode") == "automated":

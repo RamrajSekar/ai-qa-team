@@ -1,5 +1,5 @@
 """Project-scoped creation and control of approved browser executions."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 from typing import Literal
@@ -14,6 +14,7 @@ from app.config import settings
 from app.models.approved_visual_run import Contract
 from app.models.test_result import ManualExecutionInput, SelectedCase
 from app.services.approved_visual_run import digest
+from app.services import github_browserstack
 from app.services.project_browser_plan import POLICY, compile_case, require_available, target_host
 from app.services.test_results import TestResults
 
@@ -54,8 +55,12 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
-def browser_offered(browser):
-    return browser == "local" or settings.project_automation_browserstack_enabled
+def browser_offered(browser, project=None):
+    if browser == "local":
+        return True
+    if settings.github_browserstack:
+        return github_browserstack.configured(project)
+    return settings.project_automation_browserstack_enabled
 
 
 def worker_browser_configured(browser):
@@ -98,7 +103,7 @@ class AutomatedExecutions:
             choices.append({"env_id": row["env_id"], "name": row.get("name") or row.get("env_type") or row["env_id"],
                 "default_headed": row.get("default_headed") is True,
                 "roles": [item["role"] for item in row.get("credentials", []) if item.get("password_configured")],
-                "browsers": [browser for browser in ("local", "browserstack") if browser_offered(browser)]})
+                "browsers": [browser for browser in ("local", "browserstack") if browser_offered(browser, project)]})
         return choices
 
     async def create(self, project, actor, payload):
@@ -154,8 +159,10 @@ class AutomatedExecutions:
             raise HTTPException(404, "Environment not found in this project.")
         url = env.get("base_url", "")
         host = target_host(url)
-        if not browser_offered(payload.browser):
+        if not browser_offered(payload.browser, project):
             raise HTTPException(409, "The selected browser is unavailable for this environment.")
+        if payload.browser == "browserstack" and settings.github_browserstack and len(payload.cases) != 1:
+            raise HTTPException(422, "Select one approved case for a hosted BrowserStack execution.")
         credential = next((item for item in env.get("credentials", []) if item.get("role") == payload.credential_role
                            and item.get("password_configured") and item.get("credential_id")), None)
         if payload.credential_role and not credential:
@@ -222,10 +229,19 @@ class AutomatedExecutions:
     async def control(self, project, execution_id, actor, *, cancel=False, expected_digest=None):
         require_available()
         scope = {"project_id": project, "execution_id": execution_id, "schema_version": POLICY}
+        hosted = False
         if not cancel:
             scope["manifest_digest"] = expected_digest
-            states = (("not_started", {"lifecycle": "queued", "dispatch_requested_by": actor, "queued_at": utcnow(),
-                                      "mode_locked": True}),)
+            row = await self.rows.find_one(scope)
+            hosted = bool(row and row["manifest"]["browser"] == "browserstack" and settings.github_browserstack)
+            fields = {"lifecycle": "queued", "dispatch_requested_by": actor, "queued_at": utcnow(), "mode_locked": True}
+            if hosted:
+                if not github_browserstack.configured(project):
+                    raise HTTPException(409, "Hosted BrowserStack is unavailable for this project.")
+                if len(row["case_runs"]) != 1:
+                    raise HTTPException(422, "Select one approved case for a hosted BrowserStack execution.")
+                fields.update(github_dispatch=True, lease_expires_at=utcnow() + timedelta(minutes=8))
+            states = (("not_started", fields),)
         else:
             states = (
                 ("running", {"lifecycle": "cancelling"}),
@@ -245,8 +261,23 @@ class AutomatedExecutions:
                 updated = await self.rows.find_one_and_update(condition, {"$set": fields},
                                                              return_document=ReturnDocument.AFTER)
                 if updated:
+                    if hosted:
+                        return await self.dispatch_hosted(scope)
                     return {"lifecycle": updated["lifecycle"]}
         current = await self.rows.find_one(scope)
         if not current:
             raise HTTPException(409, "Execution changed or is no longer automated. Refresh before continuing.")
         return {"lifecycle": current["lifecycle"]}
+
+    async def dispatch_hosted(self, scope):
+        queued = {**scope, "lifecycle": "queued", "github_dispatch": True}
+        try:
+            run_id = await github_browserstack.dispatch(scope["project_id"], scope["execution_id"])
+        except Exception:
+            # The dispatch might have reached GitHub. No job can claim without its registered run ID.
+            await self.rows.update_one(queued, {"$set": {"lifecycle": "completed", "case_runs": [
+                {"verdict": "blocked", "checks": {},
+                 "reason": "The GitHub worker could not be started. Verify the GitHub connection and create a new execution."}]}})
+            return {"lifecycle": "completed"}
+        updated = await self.rows.update_one(queued, {"$set": {"github_run_id": run_id}})
+        return {"lifecycle": "queued" if updated.matched_count else "cancelled"}

@@ -1,0 +1,106 @@
+"""Run the one case assigned to this GitHub Actions job."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from time import monotonic
+from urllib.parse import urlsplit
+
+import httpx
+
+
+class Worker:
+    def __init__(self):
+        api = os.environ["AIQA_API_URL"].rstrip("/")
+        base = urlsplit(api)
+        project = os.environ["AIQA_PROJECT"]
+        execution = os.environ["AIQA_EXECUTION"]
+        if (base.scheme != "https" or not base.hostname or base.username or base.query or base.fragment
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", project)
+                or not re.fullmatch(r"[a-f0-9]{32}", execution)):
+            raise ValueError("Invalid worker configuration")
+        self.endpoint = f"{api}/projects/{project}/test-results/executions/{execution}/github"
+        self.token = ""
+        self.refresh_at = 0
+
+    async def request(self, client, operation, *, payload=None, get=False):
+        if monotonic() >= self.refresh_at:
+            identity_url = httpx.URL(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]).copy_merge_params(
+                {"audience": "aiqa-browserstack-worker"})
+            reply = await client.get(identity_url,
+                headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+            reply.raise_for_status()
+            self.token = reply.json()["value"]
+            self.refresh_at = monotonic() + 120
+        return await client.request("GET" if get else "POST", f"{self.endpoint}/{operation}",
+            headers={"Authorization": "Bearer " + self.token}, json=payload)
+
+    async def claim(self, client):
+        async with asyncio.timeout(150):
+            while True:
+                reply = await self.request(client, "claim")
+                if reply.status_code != 425:
+                    reply.raise_for_status()
+                    return reply.json()
+                await asyncio.sleep(3)
+
+    async def execute(self, client, payload):
+        active = await self.request(client, "active", get=True)
+        if active.status_code == 409:
+            return {"checks": {}, "step_reasons": {}, "cleanup": True}
+        active.raise_for_status()
+        payload["provider"] = {"username": os.environ["BROWSERSTACK_USERNAME"],
+            "access_key": os.environ["BROWSERSTACK_ACCESS_KEY"], "tunnel_binary": os.environ["AIQA_BROWSERSTACK_BINARY"]}
+        env = {key: value for key, value in os.environ.items() if key.upper() in {
+            "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
+        }}
+        browser = await asyncio.create_subprocess_exec(sys.executable, "-E", "-s", str(Path(__file__).with_name("project_browser.py")),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192)
+        pending = None
+        try:
+            browser.stdin.write((json.dumps(payload) + "\n").encode())
+            payload.clear()
+            await browser.stdin.drain()
+            browser.stdin.close()
+            pending = asyncio.create_task(browser.stdout.readline())
+            while True:
+                (await self.request(client, "active", get=True)).raise_for_status()
+                done, _ = await asyncio.wait({pending}, timeout=2)
+                if not done:
+                    continue
+                event = json.loads(pending.result())
+                if event["event"] == "session":
+                    (await self.request(client, "session", payload={"session_id": event["id"]})).raise_for_status()
+                    pending = asyncio.create_task(browser.stdout.readline())
+                    continue
+                if event["event"] != "result" or await browser.wait():
+                    raise RuntimeError("Browser output was not confirmed")
+                return {key: event[key] for key in ("checks", "step_reasons", "cleanup")}
+        finally:
+            if pending is not None:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            if browser.returncode is None:
+                browser.kill()
+                await browser.wait()
+
+    async def run(self):
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            payload = await self.claim(client)
+            try:
+                async with asyncio.timeout(90):
+                    report = await self.execute(client, payload)
+            except Exception:
+                report = {"checks": {}, "step_reasons": {}, "cleanup": False}
+            (await self.request(client, "finish", payload=report)).raise_for_status()
+            if not report["cleanup"]:
+                raise RuntimeError("Browser cleanup was not confirmed")
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(Worker().run())
+    except Exception:
+        sys.exit("Hosted BrowserStack execution stopped. See Test Execution for status.")

@@ -11,13 +11,21 @@ on:
         description: "Qualify the restricted BrowserStack route on a fresh Windows runner"
         type: boolean
         default: false
+      execution:
+        description: "AIQA hosted execution ID"
+        type: string
+        default: ""
+      project:
+        description: "AIQA project ID"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   probe:
-    if: github.event_name == 'workflow_dispatch' && !inputs.visual_button && !inputs.managed_route
+    if: github.event_name == 'workflow_dispatch' && !inputs.execution && !inputs.visual_button && !inputs.managed_route
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -43,7 +51,7 @@ jobs:
           retention-days: 7
 
   visual-button:
-    if: github.event_name == 'workflow_dispatch' && inputs.visual_button && !inputs.managed_route
+    if: github.event_name == 'workflow_dispatch' && !inputs.execution && inputs.visual_button && !inputs.managed_route
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -70,7 +78,7 @@ jobs:
           retention-days: 7
 
   managed-route:
-    if: github.event_name == 'workflow_dispatch' && inputs.managed_route
+    if: github.event_name == 'workflow_dispatch' && !inputs.execution && inputs.managed_route
     runs-on: windows-2025
     timeout-minutes: 6
     steps:
@@ -97,3 +105,40 @@ jobs:
             throw 'Untrusted BrowserStack Local binary.'
           }
           python -m browserstack_route_probe $binary
+
+  project-execution:
+    if: github.event_name == 'workflow_dispatch' && inputs.execution && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 7
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r visual-runner/requirements.txt
+      - name: Install and verify BrowserStack Local
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'aiqa-browserstack'
+          $archive = Join-Path $env:RUNNER_TEMP 'aiqa-browserstack.zip'
+          Invoke-WebRequest 'https://local-downloads.browserstack.com/BrowserStackLocal-win32.zip' -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $folder
+          $binary = Join-Path $folder 'BrowserStackLocal.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $binary
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'BrowserStack, Inc.') {
+            throw 'Untrusted BrowserStack Local binary.'
+          }
+          "AIQA_BROWSERSTACK_BINARY=$binary" >> $env:GITHUB_ENV
+      - name: Run the assigned approved case
+        working-directory: visual-runner
+        env:
+          AIQA_API_URL: ${{ vars.AIQA_HOSTED_WORKER_API_URL }}
+          AIQA_PROJECT: ${{ inputs.project }}
+          AIQA_EXECUTION: ${{ inputs.execution }}
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+        run: python -m github_browserstack_worker

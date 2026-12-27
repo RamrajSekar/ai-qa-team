@@ -33,7 +33,7 @@ def pending_outcomes(rows, verdict, reason):
     return [case if case["verdict"] else {"verdict": verdict, "checks": {}, "reason": reason} for case in rows]
 
 
-async def private_payload(db, row, case):
+async def private_payload(db, row, case, *, github_hosted=False):
     project = row["project_id"]
     manifest = row["manifest"]
     if not hmac.compare_digest(row["manifest_digest"], digest([project, manifest], settings.jwt_secret_key.encode())):
@@ -50,7 +50,8 @@ async def private_payload(db, row, case):
     url = saved["base_url"]
     host = target_host(url)
     browser = manifest["browser"]
-    if not worker_browser_configured(browser):
+    browser_configured = browser == "browserstack" if github_hosted else worker_browser_configured(browser)
+    if not browser_configured:
         raise HTTPException(409, "The browser is unavailable for this environment.")
     plan, issues = compile_case(version["case"], url, host, manifest["credential_role"])
     if issues or plan != case["plan"]:
@@ -67,7 +68,7 @@ async def private_payload(db, row, case):
     if browser == "local":
         payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver, headed=saved.get("headed") is True)
         payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
-    else:
+    elif not github_hosted:
         payload["provider"] = {"username": settings.browserstack_username, "access_key": settings.browserstack_access_key,
                                "tunnel_binary": settings.browserstack_local_binary}
     return payload
@@ -97,6 +98,7 @@ class ProjectExecutionWorker:
         require_available()
         now = utcnow()
         stale = await self.rows.find_one({"schema_version": POLICY, "lifecycle": {"$in": ["running", "cancelling"]},
+                                          "github_dispatch": {"$exists": False},
                                           "lease_expires_at": {"$lte": now}})
         if stale:
             scope = {"_id": stale["_id"], "execution_token": stale["execution_token"], "lifecycle": stale["lifecycle"]}
@@ -105,7 +107,8 @@ class ProjectExecutionWorker:
         for browser, slot_id in (("local", "orangehrm-pilot-local-v1"), ("browserstack", SLOT)):
             if not worker_browser_configured(browser):
                 continue
-            filters = {"schema_version": POLICY, "lifecycle": "queued", "manifest.browser": browser}
+            filters = {"schema_version": POLICY, "lifecycle": "queued", "manifest.browser": browser,
+                       "github_dispatch": {"$exists": False}}
             row = await self.rows.find_one(filters, sort=[("queued_at", 1), ("_id", 1)])
             if row and await self.run_case(row, slot_id, now):
                 return True
