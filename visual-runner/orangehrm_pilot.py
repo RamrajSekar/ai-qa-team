@@ -58,6 +58,7 @@ class OrangeHRMProxy(socketserver.StreamRequestHandler):
                 except OSError:
                     continue
                 self.request.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                self.server.target_connected = True
                 deadline = time.monotonic() + 75
                 while time.monotonic() < deadline:
                     readable, _, _ = select.select([self.request, upstream], [], [], 2)
@@ -72,6 +73,7 @@ class OrangeHRMProxy(socketserver.StreamRequestHandler):
 class PilotProxy(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allowed_host = HOST
+    target_connected = False
 
     def handle_error(self, request, client_address):
         pass  # No URL, bytes, or remote error text goes into logs.

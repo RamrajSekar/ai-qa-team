@@ -33,7 +33,7 @@ def pending_outcomes(rows, verdict, reason):
     return [case if case["verdict"] else {"verdict": verdict, "checks": {}, "reason": reason} for case in rows]
 
 
-async def private_payload(db, row, case):
+async def private_payload(db, row, case, *, external_worker=False):
     project = row["project_id"]
     manifest = row["manifest"]
     if not hmac.compare_digest(row["manifest_digest"], digest([project, manifest], settings.jwt_secret_key.encode())):
@@ -50,12 +50,13 @@ async def private_payload(db, row, case):
     url = saved["base_url"]
     host = target_host(url)
     browser = manifest["browser"]
-    if not worker_browser_configured(browser, host):
+    browser_configured = browser in {"browserstack", "device"} if external_worker else worker_browser_configured(browser)
+    if not browser_configured:
         raise HTTPException(409, "The browser is unavailable for this environment.")
     plan, issues = compile_case(version["case"], url, host, manifest["credential_role"])
     if issues or plan != case["plan"]:
         raise HTTPException(409, "Review the case before running automation.")
-    payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": browser}
+    payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": "local" if browser == "device" else browser}
     if any(step["action"]["kind"] == "sign_in" for step in plan["steps"]):
         role = manifest["credential_role"]
         credential = next((item for item in env.get("credentials", []) if item.get("role") == role
@@ -66,9 +67,16 @@ async def private_payload(db, row, case):
         payload["credentials"] = {"username": credential["username"], "password": password}
     if browser == "local":
         payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver, headed=saved.get("headed") is True)
-    else:
+        payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
+    elif browser == "device":
+        payload["headed"] = saved.get("headed") is True
+        payload["report_local_session"] = True
+    elif external_worker and manifest.get("browserstack_connection") == "own":
+        from app.services.browserstack_connections import provider_credentials
+        payload["provider"] = await provider_credentials(db, project, manifest["browserstack_connection_revision"])
+    elif not external_worker:
         payload["provider"] = {"username": settings.browserstack_username, "access_key": settings.browserstack_access_key,
-                               "proxy": settings.project_automation_browserstack_proxies[host]}
+                               "tunnel_binary": settings.browserstack_local_binary}
     return payload
 
 
@@ -86,8 +94,19 @@ class ProjectExecutionWorker:
             "manifest.browser": "browserstack", "lifecycle": {"$in": ["cancelled", "completed"]}})
         if not row or not row.get("remote_session_id") or not row.get("execution_token"):
             return False
-        lease = {"_id": SLOT, "run_id": execution_id, "token": row["execution_token"]}
-        if not await self.slots.find_one(lease) or not await close_remote(row["remote_session_id"]):
+        from app.services.github_browserstack import slot_for
+
+        lease = {"_id": slot_for(row), "run_id": execution_id, "token": row["execution_token"]}
+        if not await self.slots.find_one(lease):
+            return False
+        if row["manifest"].get("browserstack_connection") == "own":
+            from app.services.browserstack_connections import provider_credentials
+
+            provider = await provider_credentials(self.db, row["project_id"], row["manifest"]["browserstack_connection_revision"])
+            closed = await close_remote(row["remote_session_id"], credentials=(provider["username"], provider["access_key"]))
+        else:
+            closed = await close_remote(row["remote_session_id"])
+        if not closed:
             return False
         await self.slots.delete_one(lease)
         return True
@@ -96,6 +115,7 @@ class ProjectExecutionWorker:
         require_available()
         now = utcnow()
         stale = await self.rows.find_one({"schema_version": POLICY, "lifecycle": {"$in": ["running", "cancelling"]},
+                                          "github_dispatch": {"$exists": False}, "device_dispatch": {"$exists": False},
                                           "lease_expires_at": {"$lte": now}})
         if stale:
             scope = {"_id": stale["_id"], "execution_token": stale["execution_token"], "lifecycle": stale["lifecycle"]}
@@ -104,12 +124,8 @@ class ProjectExecutionWorker:
         for browser, slot_id in (("local", "orangehrm-pilot-local-v1"), ("browserstack", SLOT)):
             if not worker_browser_configured(browser):
                 continue
-            filters = {"schema_version": POLICY, "lifecycle": "queued", "manifest.browser": browser}
-            if browser == "browserstack":
-                filters["$or"] = [
-                    {"manifest.environment.host": {"$in": list(settings.project_automation_browserstack_proxies)}},
-                    {"manifest.environment.host": {"$exists": False}},
-                ]
+            filters = {"schema_version": POLICY, "lifecycle": "queued", "manifest.browser": browser,
+                       "github_dispatch": {"$exists": False}}
             row = await self.rows.find_one(filters, sort=[("queued_at", 1), ("_id", 1)])
             if row and await self.run_case(row, slot_id, now):
                 return True
@@ -132,6 +148,7 @@ class ProjectExecutionWorker:
         reason = None
         checks = {}
         step_reasons = {}
+        failure_evidence = {}
         remote = None
         interrupted = False
 
@@ -163,7 +180,8 @@ class ProjectExecutionWorker:
             cleanup = False
             async with asyncio.timeout(90):
                 checks, cleanup = await OrangeHRMWorker.execute(payload, checkpoint, session_event,
-                                                               runner=RUNNER, check_keys=keys, sign_in_details=step_reasons)
+                                                               runner=RUNNER, check_keys=keys, sign_in_details=step_reasons,
+                                                               failure_evidence=failure_evidence)
         except asyncio.CancelledError:
             interrupted = True
             reason = "Worker interrupted. Browser actions are never replayed."
@@ -194,13 +212,16 @@ class ProjectExecutionWorker:
                 else:
                     verdict = "blocked"
                 cases[index] = {"verdict": verdict, "checks": checks, "reason": reason, "step_reasons": step_reasons}
+                if verdict == "failed" and failure_evidence:
+                    cases[index]["automatic_snapshot"] = failure_evidence
                 if not cleanup or interrupted:
                     cases = pending_outcomes(cases, "needs_review", "Execution stopped before this case started.")
                 next_state = "queued" if any(case["verdict"] is None for case in cases) else "completed"
                 await self.rows.update_one({**fence, "lifecycle": "running"},
                     {"$set": {"lifecycle": next_state, "case_runs": cases}})
                 cancelled = list(active["case_runs"])
-                cancelled[index] = {**cases[index], "verdict": "cancelled"}
+                cancelled[index] = {**{key: value for key, value in cases[index].items() if key != "automatic_snapshot"},
+                                    "verdict": "cancelled"}
                 await self.rows.update_one({**fence, "lifecycle": "cancelling"}, {"$set": {
                     "lifecycle": "cancelled", "case_runs": pending_outcomes(cancelled, "cancelled", "Execution cancelled."),
                 }})

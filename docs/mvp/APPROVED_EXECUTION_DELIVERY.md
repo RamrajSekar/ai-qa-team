@@ -106,11 +106,16 @@ on the designated worker machine using the same deployment's MongoDB and
 signing and encryption keys. Local Chrome uses the matched browser and driver
 on that machine and a restricted HTTPS proxy. A local run can queue before the
 worker connects. The hosted UI does not start a native worker on the tester's
-computer. For BrowserStack, configure provider credentials on the worker and
-the same `PROJECT_AUTOMATION_BROWSERSTACK_PROXIES` map on the API and worker,
-with exact environment hostnames mapped to qualified HTTP CONNECT proxies. Verify each proxy's
-destination rules and provider log masking with synthetic data before it is
-made available. The picker lists browsers configured for the selected environment.
+computer. Project BrowserStack automation uses a per-run BrowserStack Local
+tunnel on the Windows worker. It applies the same HTTPS guard as Local Chrome,
+with the hostname taken from the pinned environment. Provision the trusted
+BrowserStack Local binary on the worker via `BROWSERSTACK_LOCAL_BINARY` and
+configure its BrowserStack credentials. Keep
+`PROJECT_AUTOMATION_BROWSERSTACK_ENABLED` false until that worker verifies that
+the hosted browser can reach the saved host through the guard, a second public
+host is blocked, and both the browser session and tunnel close. Then enable
+the setting on both the API and the worker. The fixed OrangeHRM development
+pilot has its own configuration.
 
 The browser contract supports public HTTPS environment URLs, opening the
 saved URL, signing in through a single same-origin POST form using a saved

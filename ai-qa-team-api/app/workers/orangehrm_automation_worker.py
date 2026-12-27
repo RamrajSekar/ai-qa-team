@@ -14,6 +14,7 @@ from pymongo.errors import DuplicateKeyError
 from app.config import settings
 from app.services.approved_visual_run import digest
 from app.services.automation_preview import LOGIN_URL
+from app.services.manual_test_snapshots import MAX_AUTOMATIC_BASE64, automatic_snapshot
 from app.services.orangehrm_automation import OPERATION, RUNS, OrangeHRMRuns, RunSelection, require_pilot
 from app.services.secrets.environment_secrets import read_secrets
 from app.workers.approved_workflow_worker import SESSION, SLOT, Stopped, authorize, close_remote
@@ -82,14 +83,17 @@ class OrangeHRMWorker:
         self.slots = db["approved_visual_execution_slots"]
 
     @staticmethod
-    async def execute(payload, checkpoint, session_event, *, runner=RUNNER, check_keys=CHECKS, sign_in_details=None):
+    async def execute(payload, checkpoint, session_event, *, runner=RUNNER, check_keys=CHECKS, sign_in_details=None,
+                      failure_evidence=None):
         launch = "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2], run_name='__main__')"
         env = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
         }}
+        capture = (failure_evidence is not None and payload["browser"] == "local"
+                   and payload.get("capture_failure_snapshot") is True and payload.get("url") == LOGIN_URL)
         process = await asyncio.create_subprocess_exec(settings.visual_runner_python, "-I", "-c", launch,
             str(runner.parent), str(runner), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192)
+            stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192 + MAX_AUTOMATIC_BASE64 if capture else 8192)
         try:
             browser = payload["browser"]
             sign_in_steps = {f"step:{index}" for index, step in enumerate(payload["plan"]["steps"])
@@ -125,6 +129,10 @@ class OrangeHRMWorker:
                         raise RuntimeError("Pilot process ended unexpectedly")
                     if sign_in_details is not None:
                         sign_in_details.update(sign_in_messages(event.get("step_reasons", {}), checks, sign_in_steps))
+                    if capture:
+                        snapshot = automatic_snapshot(event.get("snapshot"), checks)
+                        if snapshot and snapshot["step"] not in sign_in_steps:
+                            failure_evidence.update(snapshot)
                     return checks, event["cleanup"]
             finally:
                 pending.cancel()

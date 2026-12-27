@@ -138,12 +138,20 @@ class TestResults:
                 raise HTTPException(404, "Test execution not found in this project.")
             from app.services.automated_executions import summarize
             _, completed = summarize(execution)
-            manifest = {key: value for key, value in execution["manifest"].items() if key != "credential_id"}
+            manifest = {key: value for key, value in execution["manifest"].items() if key not in {
+                "credential_id", "device_id", "browserstack_account", "browserstack_connection_revision",
+            }}
             manifest["cases"] = [{key: value for key, value in case.items() if key != "plan"}
                                  for case in manifest["cases"]]
+            runs = []
+            for run in execution["case_runs"]:
+                result = {key: value for key, value in run.items() if key != "automatic_snapshot"}
+                if run.get("automatic_snapshot"):
+                    result["automatic_snapshot_available"] = True
+                runs.append(result)
             return {"execution_id": execution_id, "manifest": manifest, "results": [],
                     "manifest_digest": execution["manifest_digest"],
-                    "case_runs": execution["case_runs"], "completed_count": completed, "lifecycle": execution["lifecycle"],
+                    "case_runs": runs, "completed_count": completed, "lifecycle": execution["lifecycle"],
                     "mode_locked": bool(execution.get("mode_locked") or execution.get("dispatch_requested_by"))}
         records = await self.db["test_results"].find({"project_id": project, "execution_id": execution_id}).limit(10).to_list(10)
         public = {key: execution[key] for key in ("execution_id", "schema_version", "project_id", "manifest", "manifest_digest", "created_by", "created_at")}

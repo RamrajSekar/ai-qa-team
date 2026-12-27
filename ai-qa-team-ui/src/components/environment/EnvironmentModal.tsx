@@ -4,6 +4,7 @@ import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import CredentialFields from "./CredentialFields";
+import ExecutionConnections from "./ExecutionConnections";
 import VariablesEditor from "./VariablesEditor";
 import { apiFetch } from "@/utils/api";
 import type { Environment, EnvironmentFormState } from "@/types/environment";
@@ -45,7 +46,9 @@ function EnvironmentEditor({ onClose, mode, projectId, env, onSaved }: ModalProp
     credentials: (initial?.credentials || []).map(credential => ({ ...credential, password: "" })),
     variables: initial?.variables || {},
     default_browser: initial?.default_browser || "chromium",
+    browserstack_connection: initial?.browserstack_connection || "managed",
     default_headed: initial?.default_headed || false,
+    capture_failure_snapshot: initial?.capture_failure_snapshot || false,
     default_timeout_ms: initial?.default_timeout_ms || 10000,
     revision: initial?.revision,
   }));
@@ -75,37 +78,25 @@ function EnvironmentEditor({ onClose, mode, projectId, env, onSaved }: ModalProp
   }
 
   return (
-    <WorkspaceDialog open onClose={onClose} title={mode === "edit" ? "Edit Environment" : "Create Environment"} busy={saving} className="workspace-dialog-wide environment-dialog">
-      <motion.div
-        className="environment-dialog-layout"
-      >
-        {/* HEADER */}
-        <div className="flex justify-between items-center px-6 py-4 border-b">
-          <h2 className="text-xl font-semibold">
-            {mode === "edit" ? "Edit Environment" : "Create Environment"}
-          </h2>
-        </div>
-
-        {/* TAB BAR */}
+    <WorkspaceDialog open visibleHeader onClose={onClose} title={mode === "edit" ? "Edit Environment" : "Create Environment"}
+      busy={saving} className="workspace-dialog-wide environment-dialog" actions={<>
+        <button type="button" onClick={onClose} disabled={saving} className="workspace-button">Cancel</button>
+        <button type="button" onClick={() => void handleSave()} disabled={saving || !form.env_type || !form.base_url}
+          className="workspace-button workspace-primary">{saving ? "Saving…" : "Save Environment"}</button>
+      </>}>
         <div className="environment-tabs" aria-label="Environment settings">
           {TABS.map((t) => (
             <button
               key={t}
               aria-pressed={activeTab === t}
               onClick={() => setActiveTab(t)}
-              className={`pb-2 ${
-                activeTab === t
-                  ? "text-purple-600 border-b-2 border-purple-600"
-                  : "text-gray-500 hover:text-black"
-              }`}
             >
               {t}
             </button>
           ))}
         </div>
 
-        {/* CONTENT */}
-        <div className="flex-1 overflow-y-auto px-6 py-6">
+        <div className="pt-5">
           <AnimatePresence mode="wait">
             {/* GENERAL */}
             {activeTab === "General" && (
@@ -135,32 +126,17 @@ function EnvironmentEditor({ onClose, mode, projectId, env, onSaved }: ModalProp
 
             {/* EXEC */}
             {activeTab === "Execution" && (
-              <TabExecution form={form} updateField={updateField} />
+              <div className="space-y-5">
+                <TabExecution form={form} updateField={updateField} />
+                <ExecutionConnections projectId={projectId} environmentId={initial?.env_id}
+                  connection={form.browserstack_connection}
+                  onConnectionChange={value => updateField("browserstack_connection", value)} />
+              </div>
             )}
           </AnimatePresence>
         </div>
 
-        {error && <p role="alert" className="px-6 text-red-700">{error}</p>}
-        {/* FOOTER */}
-        <div className="flex justify-end gap-4 px-6 py-4 border-t bg-gray-50">
-          <button onClick={onClose} className="px-4 py-2 border rounded">
-            Cancel
-          </button>
-
-          <button
-            onClick={handleSave}
-            disabled={saving || !form.env_type || !form.base_url}
-            className={`px-4 py-2 rounded text-white 
-              ${
-                form.env_type && form.base_url
-                  ? "bg-purple-600 hover:bg-purple-700"
-                  : "bg-gray-400 cursor-not-allowed"
-              }`}
-          >
-            {saving ? "Saving…" : "Save Environment"}
-          </button>
-        </div>
-      </motion.div>
+        {error && <p role="alert" className="mt-4">{error}</p>}
     </WorkspaceDialog>
   );
 }
@@ -261,7 +237,7 @@ function TabExecution({ form, updateField }: TabProps) {
       exit={{ opacity: 0 }}
       className="space-y-4"
     >
-      <div className="grid grid-cols-3 gap-6">
+      <div className="grid gap-4 sm:grid-cols-3">
         <div>
           <label className="text-sm font-medium">Default Browser</label>
           <select
@@ -300,6 +276,12 @@ function TabExecution({ form, updateField }: TabProps) {
           />
         </div>
       </div>
+      <label className="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" checked={form.capture_failure_snapshot}
+          onChange={event => updateField("capture_failure_snapshot", event.target.checked)} />
+        Capture snapshot on failed steps
+      </label>
+      <p className="workspace-metadata">Local Chrome can capture the OrangeHRM Dashboard heading. You can upload reviewed login or timeout evidence manually.</p>
     </motion.div>
   );
 }

@@ -2,11 +2,14 @@ import io
 import json
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from project_browser import BrowserCase, LOGIN, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, main
+from browserstack_tunnel import BrowserStackTunnel
+from project_browser import BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, main
 
 
 class ControlledBrowser:
@@ -28,6 +31,73 @@ class ControlledBrowser:
 
 
 class ProjectBrowserTests(unittest.TestCase):
+    def test_managed_tunnel_uses_a_private_config_and_binds_to_the_run_guard(self):
+        with (TemporaryDirectory() as folder, patch("browserstack_tunnel.WindowsProcessTree") as process_tree,
+              patch("browserstack_tunnel.ssl.enum_certificates",
+                    return_value=[(b"fixture-root", "x509_asn", True)], create=True)):
+            workspace = Path(folder)
+            binary = workspace / "BrowserStackLocal.exe"
+            binary.touch()
+            process = process_tree.return_value.launch.return_value
+            process.returncode = 0
+
+            def daemon_ready(*, timeout):
+                args = process_tree.return_value.launch.call_args.args[0]
+                self.assertIn("--force-local", args)
+                self.assertIn("--force-proxy", args)
+                self.assertNotIn("fixture-key", args)
+                config = Path(args[args.index("--config-file") + 1])
+                self.assertEqual(json.loads(config.read_text()), {"key": "fixture-key"})
+                self.assertEqual(args[args.index("--local-proxy-port") + 1], "3128")
+                return b'{"state":"connected"}', b""
+
+            process.communicate.side_effect = daemon_ready
+            with BrowserStackTunnel(str(binary), "fixture-key", 3128, workspace) as identity:
+                self.assertEqual(process_tree.return_value.launch.call_args.args[0][6], identity)
+                self.assertFalse((workspace / "tunnel.yml").exists())
+            process_tree.return_value.close.assert_called_once()
+
+    def test_hosted_browser_refuses_to_use_a_page_without_the_guard(self):
+        route = SimpleNamespace(target_connected=False)
+        browser = ProjectHostedChrome({"username": "fixture", "access_key": "fixture"}, "tunnel-id", route)
+        self.addCleanup(browser.client.close)
+        browser.session = "fake"
+        caps = browser.capabilities()
+        self.assertTrue(caps["bstack:options"]["local"])
+        self.assertEqual(caps["bstack:options"]["localIdentifier"], "tunnel-id")
+        with patch.object(browser, "call", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "restricted route"):
+                browser.command("POST", "url", {"url": "https://example.test/"})
+            route.target_connected = True
+            self.assertIsNone(browser.command("POST", "url", {"url": "https://example.test/"}))
+
+    def test_failure_snapshot_only_captures_the_known_static_dashboard_heading(self):
+        browser = ControlledBrowser("Dashboard")
+        payload = {"browser": "local", "url": LOGIN, "capture_failure_snapshot": True,
+                   "plan": {"steps": [{"action": {"kind": "open"}}]}}
+        with (patch.object(browser, "command", side_effect=[DASHBOARD, [], "Dashboard", "image", DASHBOARD]) as command,
+              patch("project_browser.element", return_value="element/heading")):
+            self.assertEqual(failure_snapshot(browser, payload, {"step:0": "failed"}),
+                             {"step": "step:0", "png": "image"})
+            command.assert_any_call("GET", "element/heading/screenshot")
+            self.assertNotIn(("GET", "screenshot"), [call.args for call in command.call_args_list])
+
+    def test_failure_snapshot_skips_disabled_capture_sign_in_timeouts_and_login_screens(self):
+        browser = ControlledBrowser("Login")
+        browser.location = LOGIN
+        payload = {"browser": "local", "url": LOGIN, "capture_failure_snapshot": True,
+                   "plan": {"steps": [{"action": {"kind": "sign_in"}}]}}
+        self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "needs_review"}))
+        self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
+        payload["plan"]["steps"][0]["action"]["kind"] = "open"
+        self.assertIsNone(failure_snapshot(browser, {**payload, "capture_failure_snapshot": False}, {"step:0": "failed"}))
+        self.assertEqual(browser.commands, [])
+        self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
+        self.assertEqual(browser.commands, [("GET", "url")])
+        with patch.object(browser, "command", side_effect=[DASHBOARD, [{"credential-field": True}]]) as command:
+            self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
+            self.assertEqual(command.call_count, 2)
+
     def test_local_browser_uses_pinned_visibility_and_defaults_to_headless(self):
         for visibility, expected in (({"headed": True}, True), ({}, False)):
             with self.subTest(visibility=visibility):

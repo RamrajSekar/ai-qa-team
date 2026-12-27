@@ -15,6 +15,7 @@ export interface EnvironmentVariables {
 
 export type AuthType = "none" | "basic" | "bearer";
 export type BrowserType = "chromium" | "firefox" | "webkit";
+export type BrowserStackConnection = "managed" | "own";
 
 export interface Environment {
   id: string;                 // MongoDB _id converted to string
@@ -35,7 +36,9 @@ export interface Environment {
   variables: EnvironmentVariables;
 
   default_browser: BrowserType;
+  browserstack_connection?: BrowserStackConnection;
   default_headed: boolean;
+  capture_failure_snapshot?: boolean;
   default_timeout_ms: number;
 }
 
@@ -57,6 +60,8 @@ export interface EnvironmentFormState {
   variables: EnvironmentVariables;
 
   default_browser: BrowserType;
+  browserstack_connection: BrowserStackConnection;
   default_headed: boolean;
+  capture_failure_snapshot: boolean;
   default_timeout_ms: number;
 }

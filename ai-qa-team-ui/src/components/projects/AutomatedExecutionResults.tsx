@@ -9,7 +9,10 @@ import ManualSnapshotDialog from "./ManualSnapshotDialog";
 type Case = { testcase_id: string; issues: string[]; specification: { case: {
   title: string; procedure: { instruction: string; expected: string }[]; assertions?: string[];
 } } };
-type CaseRun = { verdict: string | null; checks: Record<string, string>; reason?: string; step_reasons?: Record<string, string> };
+type CaseRun = {
+  verdict: string | null; checks: Record<string, string>; reason?: string;
+  step_reasons?: Record<string, string>; automatic_snapshot_available?: boolean;
+};
 
 export interface AutomatedExecution {
   execution_id: string;
@@ -19,7 +22,7 @@ export interface AutomatedExecution {
   can_change_mode?: boolean;
   case_runs: CaseRun[];
   manifest: {
-    title: string; release_cycle: string; mode: "automated"; browser: string;
+    title: string; release_cycle: string; mode: "automated"; browser: string; browserstack_connection?: "managed" | "own";
     environment: { name?: string; env_type?: string; env_id: string; base_url: string; headed?: boolean };
     cases: Case[];
   };
@@ -39,6 +42,8 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
   const active = ["queued", "running", "cancelling"].includes(execution.lifecycle);
   const root = `/projects/${encodeURIComponent(projectId)}`;
   const { manifest } = execution;
+  const browserLabel = manifest.browser === "local" ? "Local Chrome" : manifest.browser === "device"
+    ? "Bring Your Own Device" : manifest.browserstack_connection === "own" ? "Bring Your Own BrowserStack" : "Managed BrowserStack";
   const checkedCases = execution.case_runs.filter(run => Object.values(run.checks).some(check => check !== "not_run")).length;
   const attentionCases = execution.case_runs.filter(run => run.verdict === "needs_review" || run.verdict === "blocked").length;
   const hasUnreadyCases = manifest.cases.some(item => item.issues.length > 0);
@@ -79,12 +84,13 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
     <section className="space-y-2">
       <div className="design-record-heading"><h2 className="text-xl font-semibold">{manifest.title}</h2><DesignBadge>{label(execution.lifecycle)}</DesignBadge></div>
       <p className="whitespace-pre-wrap">Release / Cycle: {manifest.release_cycle}</p>
-      <p>Automated · {manifest.browser === "local" ? "Local Chrome" : "BrowserStack"} · {checkedCases}/{manifest.cases.length} cases with step results{attentionCases > 0 ? ` · ${attentionCases} need attention` : ""}</p>
+      <p>Automated · {browserLabel} · {checkedCases}/{manifest.cases.length} cases with step results{attentionCases > 0 ? ` · ${attentionCases} need attention` : ""}</p>
       <p className="break-all">{manifest.environment.name || manifest.environment.env_type || manifest.environment.env_id} · {manifest.environment.base_url}</p>
       {manifest.browser === "local" && <p className="workspace-metadata">
         {manifest.environment.headed ? "Visible Chrome window on the worker’s desktop" : "Headless Chrome"}
       </p>}
       {execution.lifecycle === "queued" && manifest.browser === "local" && <p>Waiting for the Local Chrome worker to pick up this execution.</p>}
+      {execution.lifecycle === "queued" && manifest.browser === "device" && <p>Waiting for the paired device.</p>}
       {execution.can_run && execution.lifecycle === "not_started" && <button className="workspace-button workspace-primary"
         type="button" disabled={busy} onClick={() => void control("start")}>{hasUnreadyCases ? "Run ready cases" : "Run automation"}</button>}
       {execution.can_run && (execution.lifecycle === "queued" || execution.lifecycle === "running") && <button className="workspace-button"
@@ -101,7 +107,7 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
               {execution.lifecycle === "completed" && !item.issues.length &&
                 ["failed", "blocked", "needs_review"].includes(run?.verdict || "") &&
                 <button type="button" className="workspace-button mt-2" onClick={() => setSnapshotCaseId(item.testcase_id)}>
-                  Attach or view snapshots
+                  {run.automatic_snapshot_available ? "View failure snapshot" : "Attach or view snapshots"}
                 </button>}
             </td>
             <td>

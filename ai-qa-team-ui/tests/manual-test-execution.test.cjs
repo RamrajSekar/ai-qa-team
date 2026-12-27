@@ -3,7 +3,7 @@ const {test,before,after}=require('node:test');const assert=require('node:assert
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');const {mkdirSync}=require('node:fs');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3123';let browser;
 before(async()=>{browser=await chromium.launch({channel:'msedge',headless:true});});after(async()=>browser?.close());
-async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="failed",automation=false,openExecution=false,projectAutomation=false,splitReadiness=false}={}){
+async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="failed",automation=false,openExecution=false,projectAutomation=false,splitReadiness=false,browserStackDisabled=false}={}){
  const context=await browser.newContext({colorScheme:"light"});t.after(()=>context.close());await context.addCookies([{name:'access_token',value:'synthetic-only',url:base}]);
  const cases=[{testcase_id:'TC1',project_id:'P1',scenario_id:'SC1',title:'Save a draft',status:'draft',created_by:'fixture@example.test',steps:[{action:'Click Save',expected:'Draft saved'}]},{testcase_id:'TC2',project_id:'P1',scenario_id:'SC1',title:'Reject missing name',status:'draft',steps:[{action:'Save blank',expected:'Name required'}]}];
  const procedure=[{instruction:'Click Save',expected:'Draft saved'}];
@@ -13,7 +13,7 @@ async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="fa
  let projectRunStarted = false;
  const executionId = 'e'.repeat(32);
  const executionPath = '/projects/P1/test-results/executions/' + executionId;
- const qaEnvironment = {env_id:'E1',name:'QA environment',base_url:'https://qa.example.com/sign-in',roles:['QA'],browsers:['local','browserstack']};
+ const qaEnvironment = {env_id:'E1',name:'QA environment',base_url:'https://qa.example.com/sign-in',roles:['QA'],browsers:browserStackDisabled?['local']:['local','browserstack']};
  const results=failedExecution?[{run_id:'f'.repeat(32),execution_id:'e'.repeat(32),testcase_id:'TC1',verdict:resultVerdict,actual_result:'Confirmation absent',mode:'manual',lifecycle:'completed',recorded_at:'2026-11-13',specification:{version_id:'a'.repeat(32),case:approved('TC1').case}}]:[];const calls=[];const bugs=[];
  const bugDraft={title:'Failure: Save a draft',summary:'Reported confirmation absent',steps:['Click Save'],expected_result:'Draft saved',actual_result:'Confirmation absent',context:'Release 2',missing_information:['Severity not supplied']};
  await context.route('http://feature-api.test/**',async route=>{
@@ -47,7 +47,8 @@ async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="fa
   }
   if(path===executionPath+'/mode' && req.method()==='PATCH'){
    const body=req.postDataJSON();
-   manifest={...manifest,mode:body.mode,browser:body.browser,environment:qaEnvironment};
+   const selected=body.mode==='automated'?manifest.cases.map(item=>({...item,issues:[]})):manifest.cases;
+   manifest={...manifest,mode:body.mode,browser:body.browser,environment:qaEnvironment,cases:selected};
    json={execution_id:executionId,mode:body.mode};
   }
   if(path===executionPath+'/start' && req.method()==='POST'){ projectRunStarted=true; json={lifecycle:'queued'}; }
@@ -100,6 +101,30 @@ test('select mode at creation, change it on the same saved execution, and lock i
  await page.getByText('Automated · Local Chrome · 2/2 cases with step results',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Change mode',exact:true}).count(),0);
  assert.deepEqual(calls.filter(call=>call.method==='PATCH'&&call.path.endsWith('/mode')).map(call=>call.body.mode),['manual','automated']);
+});
+
+test('Change mode keeps its controls visible and explains unavailable BrowserStack on a short screen',async t=>{
+ const {page}=await fixture(t,{projectAutomation:true,openExecution:true,browserStackDisabled:true});
+ await page.setViewportSize({width:360,height:360});
+ await page.goto(base+'/projects/P1/test-execution?execution='+'e'.repeat(32));
+ await page.getByRole('button',{name:'Change mode',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'Change execution mode'});
+ await dialog.getByRole('heading',{name:'Change execution mode'}).waitFor();
+ const save=dialog.getByRole('button',{name:'Save mode'});
+ assert.equal(await save.isDisabled(),true);
+ await dialog.getByLabel('Project environment',{exact:true}).selectOption('E1');
+ assert.equal(await dialog.getByRole('option',{name:'BrowserStack (unavailable)'}).isDisabled(),true);
+ assert.match(await dialog.getByLabel('Browser',{exact:true}).getAttribute('aria-describedby'),/\S/);
+ await dialog.getByText(/BrowserStack is unavailable in this deployment/).waitFor();
+ const body=dialog.locator('.workspace-dialog-body');
+ assert.equal(await body.evaluate(el=>el.scrollHeight>el.clientHeight),true);
+ await body.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+ for(const button of [save,dialog.getByRole('button',{name:'Close',exact:true})]){
+  const box=await button.boundingBox();
+  assert.ok(box && box.y>=0 && box.y+box.height<=360);
+ }
+ await save.click();
+ await page.getByRole('button',{name:'Run automation'}).waitFor();
 });
 
 test('readiness separates ready and manual cases before creating either execution',async t=>{

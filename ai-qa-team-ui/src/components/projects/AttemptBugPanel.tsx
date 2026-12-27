@@ -89,5 +89,5 @@ ${draft.actual_result}`,
       <h4>Linked bugs</h4>{!links.length && <p>No bugs linked yet.</p>}{links.map(bug => <div key={bug.bug_id}>{bug.url ? <a className="design-back-link" href={bug.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Open linked bug</a> : <details><summary>{bug.draft?.title} · Local draft</summary><pre className="whitespace-pre-wrap">{JSON.stringify(Object.fromEntries(Object.entries(bug.draft || {}).filter(([key]) => key !== "context")),null,2)}</pre></details>}</div>)}
     </>}
   </>;
-  return compact ? <section aria-label="Bugs for attempt">{actions}<WorkspaceDialog open={!!mode} title={panelTitle} onClose={() => setMode(null)} busy={busy} className="workspace-dialog-wide"><div className="design-page"><h2>{panelTitle}</h2>{content}</div></WorkspaceDialog></section> : <section className="space-y-3 border rounded p-3" aria-label="Bugs for attempt">{content}</section>;
+  return compact ? <section aria-label="Bugs for attempt">{actions}<WorkspaceDialog open={!!mode} visibleHeader title={panelTitle} onClose={() => setMode(null)} busy={busy} className="workspace-dialog-wide"><div className="design-page">{content}</div></WorkspaceDialog></section> : <section className="space-y-3 border rounded p-3" aria-label="Bugs for attempt">{content}</section>;
 }

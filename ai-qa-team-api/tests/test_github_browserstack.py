@@ -1,0 +1,73 @@
+from time import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
+import jwt
+
+from app.services import github_browserstack as hosted
+
+
+class HostedIdentityTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def verify(self, **changes):
+        now = int(time())
+        ref = "refs/heads/dev"
+        claims = {"iss": hosted.ISSUER, "aud": hosted.AUDIENCE, "iat": now, "nbf": now - 1, "exp": now + 60,
+                  "sub": "worker", "repository": hosted.REPOSITORY, "repository_id": "12",
+                  "workflow_ref": f"{hosted.REPOSITORY}/{hosted.WORKFLOW}@{ref}", "ref": ref,
+                  "event_name": "workflow_dispatch", "runner_environment": "github-hosted",
+                  "run_attempt": "1", "run_id": "123", **changes}
+        token = jwt.encode(claims, self.key, algorithm="RS256")
+        with (patch.object(hosted, "require_available"), patch.object(hosted, "configured", return_value=True),
+              patch.object(hosted.settings, "github_browserstack_repository_id", 12),
+              patch.object(hosted.settings, "github_browserstack_ref", "dev"),
+              patch.object(hosted.KEYS, "get_signing_key_from_jwt",
+                           return_value=SimpleNamespace(key=self.key.public_key()))):
+            return hosted.verified_run("PRJ", f"Bearer {token}")
+
+    def test_only_the_first_attempt_on_the_configured_workflow_is_trusted(self):
+        self.assertEqual(self.verify(), "123")
+        for claims in ({"repository_id": "13"}, {"ref": "refs/heads/main"}, {"workflow_ref": "other.yml"},
+                       {"event_name": "pull_request"}, {"run_attempt": "2"}, {"aud": "another-service"},
+                       {"runner_environment": "self-hosted"}):
+            with self.subTest(claims=claims), self.assertRaises(HTTPException):
+                self.verify(**claims)
+
+
+class HostedExecutionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_another_run_cannot_claim_or_read_credentials(self):
+        rows = SimpleNamespace(find_one=AsyncMock(side_effect=[None, {"github_run_id": "123"}]))
+        with patch("app.workers.project_execution_worker.private_payload", new_callable=AsyncMock) as credentials:
+            with self.assertRaises(HTTPException) as error:
+                await hosted.claim({}, rows, hosted.scope_for("PRJ", "execution"), "456")
+            self.assertEqual(error.exception.status_code, 409)
+            credentials.assert_not_awaited()
+
+    async def test_report_cannot_pass_without_a_registered_browser(self):
+        rows = SimpleNamespace(find_one=AsyncMock(return_value={
+            "manifest": {"cases": [{"plan": {"steps": [{"action": {"kind": "open"}}], "assertions": []}}]}}),
+            update_one=AsyncMock())
+        report = SimpleNamespace(checks={"step:0": "passed"}, step_reasons={}, cleanup=True)
+        with self.assertRaises(HTTPException) as error:
+            await hosted.finish({}, rows, hosted.scope_for("PRJ", "execution"), "123", report)
+        self.assertEqual(error.exception.status_code, 422)
+        rows.update_one.assert_not_awaited()
+
+    async def test_unknown_cleanup_cannot_pass_or_release_capacity(self):
+        rows = SimpleNamespace(find_one=AsyncMock(return_value={
+            "execution_id": "execution", "remote_session_id": "browser",
+            "manifest": {"cases": [{"plan": {"steps": [{"action": {"kind": "open"}}], "assertions": []}}]}}),
+            update_one=AsyncMock(side_effect=[SimpleNamespace(matched_count=0), SimpleNamespace(matched_count=1)]))
+        slots = SimpleNamespace(delete_one=AsyncMock())
+        report = SimpleNamespace(checks={"step:0": "passed"}, step_reasons={}, cleanup=False)
+        await hosted.finish({"approved_visual_execution_slots": slots}, rows,
+                            hosted.scope_for("PRJ", "execution"), "123", report)
+        fields = rows.update_one.await_args.args[1]["$set"]
+        self.assertEqual(fields["case_runs"][0]["verdict"], "needs_review")
+        slots.delete_one.assert_not_awaited()

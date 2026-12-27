@@ -2,32 +2,60 @@
 import io
 import json
 import re
+import ssl
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import threading
+from time import monotonic
 from urllib.parse import quote, urljoin, urlsplit
+
+import httpx
 
 from robot.api import TestSuite
 from robot.api.deco import keyword, library
 
 from lab.webdriver import DirectWebDriver
-from orangehrm_pilot import ELEMENT_KEY, LOGIN, HostedChrome, OrangeHRMProxy, PilotProxy, element, until
-from workflow_preflight import emit
+from browserstack_tunnel import BrowserStackTunnel
+from orangehrm_pilot import DASHBOARD, ELEMENT_KEY, LOGIN, OrangeHRMProxy, PilotProxy, element, until
+from workflow_preflight import BrowserStackAdapter, emit
 
 
 CONTEXT = None
 SIGN_IN_CHECK_SECONDS = 15
+SNAPSHOT_START_LIMIT_SECONDS = 40
+MAX_SNAPSHOT_BASE64 = 32_768
 
 
 class SignInSubmitUnconfirmed(RuntimeError):
     pass
 
 
-class ProjectHostedChrome(HostedChrome):
+class ProjectHostedChrome(BrowserStackAdapter):
+    def __init__(self, credentials, tunnel_id, proxy):
+        client = httpx.Client(base_url="https://hub-cloud.browserstack.com/wd/hub/",
+            auth=(credentials["username"], credentials["access_key"]), verify=ssl.create_default_context(),
+            timeout=httpx.Timeout(5, read=10), trust_env=False)
+        super().__init__(None, lambda identity: emit({"event": "session", "id": identity}), client)
+        self.tunnel_id = tunnel_id
+        self.proxy = proxy
+
     def capabilities(self):
         result = super().capabilities()
-        result["bstack:options"]["sessionName"] = "Project browser execution"
+        result["bstack:options"].update(
+            local=True, localIdentifier=self.tunnel_id, sessionName="Project browser execution",
+            video=False, debug=False, seleniumLogs=False, consoleLogs="disable", networkLogs=False,
+            telemetryLogs=False, maskCommands="screenshot, setValues, getValues, setCookies, getCookies",
+        )
+        result["goog:chromeOptions"] = {"args": ["--disable-quic", "--disable-background-networking"]}
+        return result
+
+    def command(self, method, suffix, body=None):
+        if self.session is None:
+            raise RuntimeError("BrowserStack session is unavailable")
+        result = self.call(method, f"session/{self.session}/{suffix}", body)
+        if method == "POST" and suffix == "url" and not self.proxy.target_connected:
+            raise RuntimeError("BrowserStack navigation did not use the restricted route")
         return result
 
 
@@ -210,9 +238,39 @@ def execute(browser, payload, outcomes, step_reasons=None):
         CONTEXT = None
 
 
+def failure_snapshot(browser, payload, outcomes):
+    if payload.get("capture_failure_snapshot") is not True or payload["browser"] != "local" or payload["url"] != LOGIN:
+        return None
+    failure = next((key for key, result in outcomes.items() if key.startswith("step:") and result == "failed"), None)
+    if not failure or payload["plan"]["steps"][int(failure.split(":")[1])]["action"]["kind"] == "sign_in":
+        return None
+    try:
+        if browser.command("GET", "url") != DASHBOARD:
+            return None
+        credential_fields = browser.command("POST", "elements", {
+            "using": "css selector",
+            "value": "input[type='password'],input[autocomplete='username'],input[name='username']",
+        })
+        if credential_fields != []:
+            return None
+        heading = element(browser, ".oxd-topbar-header-breadcrumb h6")
+        if not heading or browser.command("GET", heading + "/text").strip() != "Dashboard":
+            return None
+        # Keep only the approved static heading. No full-viewport pixels leave the browser.
+        image = browser.command("GET", heading + "/screenshot")
+        if (isinstance(image, str) and 0 < len(image) <= MAX_SNAPSHOT_BASE64
+                and browser.command("GET", "url") == DASHBOARD):
+            return {"step": failure, "png": image}
+    except Exception:
+        pass
+    return None
+
+
 def main():
+    started = monotonic()
     outcomes = {}
     step_reasons = {}
+    snapshot = None
     cleanup = False
     try:
         raw = sys.stdin.buffer.readline(60001)
@@ -227,13 +285,23 @@ def main():
         for prefix, field in (("step", "steps"), ("assertion", "assertions")):
             outcomes.update({f"{prefix}:{index}": "not_run" for index in range(len(payload["plan"][field]))})
         if payload["browser"] == "browserstack":
-            browser = ProjectHostedChrome(payload["provider"])
-            try:
-                browser.open()
-                execute(browser, payload, outcomes, step_reasons)
-            finally:
-                browser.close()
-                cleanup = browser.cleanup_confirmed
+            cleanup = True
+            provider = payload["provider"]
+            with PilotProxy(("127.0.0.1", 0), OrangeHRMProxy) as proxy, TemporaryDirectory() as workspace:
+                proxy.allowed_host = payload["host"]
+                threading.Thread(target=proxy.serve_forever, daemon=True).start()
+                try:
+                    with BrowserStackTunnel(provider["tunnel_binary"], provider["access_key"],
+                                            proxy.server_address[1], Path(workspace)) as tunnel_id:
+                        browser = ProjectHostedChrome(provider, tunnel_id, proxy)
+                        try:
+                            browser.open()
+                            execute(browser, payload, outcomes, step_reasons)
+                        finally:
+                            browser.close()
+                            cleanup = browser.cleanup_confirmed
+                finally:
+                    proxy.shutdown()
         elif payload["browser"] == "local":
             metrics = {}
             with PilotProxy(("127.0.0.1", 0), OrangeHRMProxy) as proxy, TemporaryDirectory() as workspace:
@@ -244,7 +312,11 @@ def main():
                         f"http://127.0.0.1:{proxy.server_address[1]}", payload.get("headed") is True, Path(workspace),
                         lambda: None, telemetry=metrics.update, verbose=False)
                     try:
+                        if payload.get("report_local_session"):
+                            emit({"event": "session", "id": browser.session})
                         execute(browser, payload, outcomes, step_reasons)
+                        if monotonic() - started < SNAPSHOT_START_LIMIT_SECONDS:
+                            snapshot = failure_snapshot(browser, payload, outcomes)
                     finally:
                         browser.close()
                 finally:
@@ -257,7 +329,7 @@ def main():
             if outcome == "not_run":
                 outcomes[identity] = "needs_review"
                 break
-    emit({"event": "result", "checks": outcomes, "cleanup": cleanup, "step_reasons": step_reasons})
+    emit({"event": "result", "checks": outcomes, "cleanup": cleanup, "step_reasons": step_reasons, "snapshot": snapshot})
 
 
 if __name__ == "__main__":

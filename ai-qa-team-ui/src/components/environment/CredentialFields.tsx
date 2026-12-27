@@ -47,19 +47,20 @@ export default function CredentialFields({
       )}
 
       {credentials.map((cred, i) => (
-        <div key={i} className="border rounded p-4 bg-gray-50 space-y-4 relative">
-          {/* DELETE BUTTON */}
-          <button
-            type="button"
-            aria-label={`Remove credential ${i + 1}`}
-            onClick={() => remove(i)}
-            className="absolute right-4 top-4 text-red-500 hover:text-red-700"
-          >
-            <Trash size={18} />
-          </button>
+        <div key={i} className="border rounded p-4 space-y-4">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              aria-label={`Remove credential ${i + 1}`}
+              onClick={() => remove(i)}
+              className="workspace-button text-red-600"
+            >
+              <Trash size={18} />
+            </button>
+          </div>
 
           {/* ROLE / USERNAME / PASSWORD */}
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid gap-4 sm:grid-cols-3">
             <div>
               <label htmlFor={`credential-role-${i}`} className="text-sm font-medium">Application role</label>
               <input
@@ -84,8 +85,17 @@ export default function CredentialFields({
             </div>
 
             <div>
-              <label htmlFor={`credential-password-${i}`} className="text-sm font-medium flex items-center justify-between">
-                Password
+              <label htmlFor={`credential-password-${i}`} className="text-sm font-medium">Password</label>
+              <div className="mt-1 flex items-center gap-2">
+                <input
+                  className="min-w-0 flex-1 rounded border p-2"
+                  type={visibleIndex === i ? "text" : "password"}
+                  id={`credential-password-${i}`}
+                  autoComplete="new-password"
+                  value={cred.password}
+                  onChange={(e) => update(i, "password", e.target.value)}
+                  placeholder={cred.password_configured ? "Saved — leave blank to keep" : "Enter password"}
+                />
                 <button
                   aria-label={`Toggle password visibility ${i + 1}`}
                   type="button"
@@ -99,17 +109,7 @@ export default function CredentialFields({
                     <Eye size={16} />
                   )}
                 </button>
-              </label>
-
-              <input
-                className="border p-2 rounded w-full mt-1"
-                type={visibleIndex === i ? "text" : "password"}
-                id={`credential-password-${i}`}
-                autoComplete="new-password"
-                value={cred.password}
-                onChange={(e) => update(i, "password", e.target.value)}
-                placeholder={cred.password_configured ? "Saved — leave blank to keep" : "Enter password"}
-              />
+              </div>
             </div>
           </div>
 

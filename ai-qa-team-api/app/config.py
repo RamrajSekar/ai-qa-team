@@ -206,7 +206,16 @@ class Settings(BaseSettings):
     browserstack_username: str | None = None
     browserstack_access_key: str | None = None
     orangehrm_browserstack_proxy: str | None = None
-    project_automation_browserstack_proxies: dict[str, str] = Field(default_factory=dict)
+    project_automation_browserstack_enabled: bool = False
+    github_browserstack: bool = False
+    project_automation_byo: bool = False
+    github_browserstack_project: str | None = None
+    github_browserstack_repository_id: int | None = None
+    github_browserstack_app_id: str | None = None
+    github_browserstack_installation_id: int | None = None
+    github_browserstack_private_key: SecretStr | None = None
+    github_browserstack_ref: Literal["dev", "main"] = "dev"
+    browserstack_local_binary: str | None = None
 
     session_secret_key: str
     jwt_secret_key: str

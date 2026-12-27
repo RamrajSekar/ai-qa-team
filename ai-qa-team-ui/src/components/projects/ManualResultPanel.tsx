@@ -92,8 +92,8 @@ export default function ManualResultPanel({ projectId, testcaseId, title, onClos
     finally { setBusy(false); }
   }
   function historyPage(next: number) { setLoading(true); setError(""); setSkip(next); }
-  return <WorkspaceDialog open title={`Manual results: ${title}`} onClose={onClose} busy={busy} className="workspace-dialog-wide">
-    <div className="design-page manual-results"><header><p className="workspace-eyebrow">Manual testing</p><h2 className="text-xl font-semibold">{title}</h2></header>
+  return <WorkspaceDialog open visibleHeader title={`Manual results: ${title}`} heading={title} onClose={onClose} busy={busy} className="workspace-dialog-wide">
+    <div className="design-page manual-results">
       {error && <div role="alert"><p>{error}</p><button className="workspace-button" disabled={busy} onClick={() => { setError(""); setLoading(true); void load().catch(() => setError("Could not reload results.")).finally(() => setLoading(false)); }}>Refresh results</button></div>}
       {message && <p role="status">{message}</p>}
       {loading ? <p role="status">Loading manual results…</p> : state && <>

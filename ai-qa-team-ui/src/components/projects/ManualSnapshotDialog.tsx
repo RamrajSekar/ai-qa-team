@@ -11,6 +11,8 @@ interface Snapshot {
   size_bytes: number;
   width: number;
   height: number;
+  source?: "automatic";
+  step?: string;
 }
 
 interface SnapshotList {
@@ -35,6 +37,7 @@ function SnapshotFiles({ path, setBusy }: { path: string; setBusy: (busy: boolea
   const [preview, setPreview] = useState<{ id: string; src: string } | null>(null);
   const [opening, setOpening] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const manualCount = list?.snapshots.filter(snapshot => snapshot.source !== "automatic").length || 0;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -95,13 +98,13 @@ function SnapshotFiles({ path, setBusy }: { path: string; setBusy: (busy: boolea
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
     {list ? <>
-      <p className="workspace-metadata">PNG or JPEG, up to {list.max_bytes / 1024 / 1024} MB each. {list.snapshots.length} of {list.max_images} attached.</p>
+      <p className="workspace-metadata">PNG or JPEG, up to {list.max_bytes / 1024 / 1024} MB each. {manualCount} of {list.max_images} attached manually.</p>
       <input hidden ref={input} type="file" accept="image/png,image/jpeg" onChange={event => {
         const [file] = event.target.files || [];
         event.target.value = "";
         if (file) void upload(file);
       }} />
-      <button className="workspace-button workspace-primary" type="button" disabled={uploading || list.snapshots.length >= list.max_images}
+      <button className="workspace-button workspace-primary" type="button" disabled={uploading || manualCount >= list.max_images}
         onClick={() => input.current?.click()}>
         <Paperclip size={16} aria-hidden="true" /> {uploading ? "Uploading…" : "Upload snapshot"}
       </button>
@@ -113,6 +116,9 @@ function SnapshotFiles({ path, setBusy }: { path: string; setBusy: (busy: boolea
               {preview?.id === snapshot.snapshot_id ? "Hide" : "View"} snapshot {index + 1}
             </button>
             <span className="workspace-metadata">{Math.ceil(snapshot.size_bytes / 1024)} KB</span>
+            {snapshot.source === "automatic" && snapshot.step && <span className="workspace-metadata">
+              Automatic · Step {Number(snapshot.step.split(":")[1]) + 1} · Dashboard heading
+            </span>}
           </div>
           {preview?.id === snapshot.snapshot_id && <Image unoptimized src={preview.src} alt={`Test evidence snapshot ${index + 1}`}
             width={snapshot.width} height={snapshot.height} className="mt-2 h-auto max-w-full rounded-md border" />}
@@ -129,9 +135,8 @@ export default function ManualSnapshotDialog({ base, initialRunId, results, onCl
   const [runId, setRunId] = useState(initialRunId);
   const [busy, setBusy] = useState(false);
   const path = `${base}/snapshots${caseId ? `?case_id=${encodeURIComponent(caseId)}` : runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`;
-  return <WorkspaceDialog open title="Execution snapshots" onClose={onClose} busy={busy} className="workspace-dialog-wide">
+  return <WorkspaceDialog open visibleHeader title="Execution snapshots" onClose={onClose} busy={busy} className="workspace-dialog-wide">
     <div className="space-y-4">
-      <h2 className="text-xl font-semibold">Execution snapshots</h2>
       {caseId ? <p>Review and redact credentials and personal data before uploading a snapshot.</p> : <label className="flex flex-wrap items-center gap-2">
         Attach to
         <select value={runId} disabled={busy} onChange={event => setRunId(event.target.value)}>
