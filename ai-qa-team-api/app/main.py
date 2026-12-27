@@ -29,7 +29,8 @@ async def lifespan(app: FastAPI):
     if settings.features.platform_customer_deletion and any((
         settings.features.native_execution, settings.features.approved_visual_run_execution,
         settings.features.visual_runner_lab, settings.features.visual_runner_batches,
-        settings.features.approved_workflow_worker, settings.features.knowledge_media_processing,
+        settings.features.approved_workflow_worker, settings.features.orangehrm_automation,
+        settings.features.knowledge_media_processing,
     )):
         raise RuntimeError("Disable background execution features before starting customer deletion maintenance.")
     # --- Startup ---

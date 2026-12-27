@@ -27,7 +27,7 @@ PROJECT_DATA = {
 }
 PROJECT_DATA["product_knowledge_versions"] = ("project_id", "scope_project_id")
 EXTERNAL_DATA = (
-    "approved_visual_runs", "approved_workflow_runs", "executions", "knowledge_ingestion_jobs",
+    "approved_visual_runs", "approved_workflow_runs", "orangehrm_automation_runs", "executions", "knowledge_ingestion_jobs",
     "visual_batch_checks", "visual_batches", "visual_lab_runs",
 )
 ACCOUNT_DATA = ("account_invitations", "account_usage_notice_dismissals", "ai_usage_records", "users")

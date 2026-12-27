@@ -21,6 +21,77 @@ not require Selenium. Hosting changes do not bypass security/assertion controls.
 
 ## Durable admission
 
+### OrangeHRM pilot preview
+
+In development, `FEATURES__AUTOMATION_PREVIEW=true` and `FEATURES__TEST_GENERATION=true`
+expose **Test Execution → Preview automation**. The preview reads the current approved
+test-case version and the saved project environment. This first slice supports the
+exact OrangeHRM demo login URL. It proposes mappings for sign-in actions and checks,
+and flags other steps for review. Previewing reads no environment credentials,
+makes no model calls, and creates no run admission.
+
+Use the separate readiness command from `visual-runner` with the pinned runner
+dependencies. It opens and closes a blank browser session without using the
+environment URL or application login.
+
+```powershell
+python browser_readiness.py local --chrome <path-to-chrome> --driver <path-to-chromedriver>
+python browser_readiness.py browserstack
+```
+
+Local readiness uses Windows and a matching Chrome for Testing/ChromeDriver pair.
+BrowserStack readiness uses the development provider's `BROWSERSTACK_USERNAME` and
+`BROWSERSTACK_ACCESS_KEY` from the process environment. The command exits successfully
+only when readiness and cleanup are both confirmed.
+
+Pilot verification: one Windows check with Chrome for Testing and ChromeDriver
+`159.0.8154.59` confirmed blank-page readiness and cleanup. Earlier attempts lost
+the browser session or hit a temporary profile lock, so this is a smoke check.
+Live BrowserStack readiness still requires development provider credentials.
+
+### OrangeHRM sign-in run
+
+The default-off `FEATURES__ORANGEHRM_AUTOMATION=true` switch adds **Run automation**
+to the preview in development. Start the API and the separately launched
+`python -m app.workers.orangehrm_automation_worker` with the same development
+configuration and Mongo database. The API can queue runs and show persisted
+results while the worker owns the browser. A project admin chooses the approved
+case, environment credential role, and Local Chrome or BrowserStack.
+
+For this version, an approved case can use “Open the OrangeHRM login page” with
+expected “The login form is visible,” then “Sign in with the selected environment
+role” with expected “The dashboard loads.” The second step also works by itself.
+The compiler rejects extra actions, unsupported assertions, and cleanup steps.
+The start request and worker bind the exact approved version and environment
+revision. A runtime case uses a fixed login form, verifies the form target before
+input or submit, and checks the dashboard URL and heading separately. This is
+an explicit, versioned targeting policy for this pilot only. It uses trusted,
+fixed WebDriver queries and implements no model-generated selectors or scripts.
+Existing visual, readiness, and manual contracts retain their separate routes.
+
+Local Chrome runs on the machine hosting the development worker. Set
+`VISUAL_RUNNER_PYTHON`, `VISUAL_RUNNER_CHROME`, and `VISUAL_RUNNER_DRIVER` to the
+isolated interpreter and compatible Windows Chrome pair. The worker-owned proxy
+allows only TLS connections to public IP addresses for the exact demo host.
+BrowserStack also requires `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY`, and
+`ORANGEHRM_BROWSERSTACK_PROXY` for an operator-controlled HTTP CONNECT proxy that
+enforces the same allowlist. Prove the hosted browser obeys that proxy and check
+its retained logs with synthetic values before configuring the proxy for shared
+development. The runtime disables browser recordings and requests credential
+command masking. AIQA stores only status codes for the two checks.
+
+Runs are explicit and never automatically resubmit. Review interrupted
+sessions and confirm browser cleanup before freeing a held slot. BrowserStack
+uses the existing shared development capacity slot. The pilot uses one local
+slot and one hosted slot. These are development limits.
+
+Verification covered the live public login form and cleanup in Local Chrome
+without entering a username or password. The sign-in outcome, dashboard
+assertion, proxy denies, and UI provider selection were exercised with test
+doubles. A live credentialed run on either provider remains unverified.
+
+### Existing workflow admission
+
 The preview stays `execution_ready=false` and keeps restrictive
 `salesforce-sandbox-preparation-v1` URL validation. General authoring is app-neutral;
 target expansion and network enforcement remain separate gates. An onboarding URL

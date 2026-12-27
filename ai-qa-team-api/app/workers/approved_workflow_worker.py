@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import ssl
 from uuid import uuid4
 
 import httpx
@@ -20,7 +21,7 @@ from app.config import settings
 from app.services.approved_workflow_runs import ApprovedWorkflowRuns
 from app.services.approved_visual_run import digest
 from app.utils.feature_flags import require_features
-from app.utils.project_authorization import require_project_member
+from app.utils.project_authorization import require_project_admin, require_project_member
 
 # Shares the existing BrowserStack development slot, not its job consumer.
 SLOT = "browserstack-synthetic-v1"
@@ -41,7 +42,7 @@ async def close_remote(identity):
         return False
     try:
         async with httpx.AsyncClient(auth=(settings.browserstack_username, settings.browserstack_access_key),
-                timeout=httpx.Timeout(3, read=5), trust_env=False) as client:
+                timeout=httpx.Timeout(3, read=5), verify=ssl.create_default_context(), trust_env=False) as client:
             response = await client.delete("https://hub-cloud.browserstack.com/wd/hub/session/" + identity)
             value = response.json().get("value")
             error = value.get("error") if isinstance(value, dict) else None
@@ -58,7 +59,7 @@ async def close_remote(identity):
         return False
 
 
-async def authorize(database, document):
+async def authorize(database, document, *, admin_only=False):
     identity = document.get("dispatch_requested_by")
     if not isinstance(identity, str) or not identity:
         raise HTTPException(403, "Dispatch identity required")
@@ -68,7 +69,7 @@ async def authorize(database, document):
     user = await database["users"].find_one({"$or": choices})
     if not user or user.get("disabled") or not user.get("email"):
         raise HTTPException(403, "Dispatch account unavailable")
-    await require_project_member(document["project_id"], user)
+    await (require_project_admin if admin_only else require_project_member)(document["project_id"], user)
 
 
 class IsolatedPreflight:

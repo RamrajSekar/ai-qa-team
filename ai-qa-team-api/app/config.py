@@ -16,6 +16,8 @@ class FeatureFlags(BaseModel):
     test_design_admin_review: bool = False
     manual_test_results: bool = False
     automation_execution_ui: bool = False
+    automation_preview: bool = False
+    orangehrm_automation: bool = False
     account_invitation_email: bool = False
     test_execution_ui: bool = False
     separate_ai_allowances: bool = False
@@ -202,6 +204,7 @@ class Settings(BaseSettings):
     visual_batch_project_slots: int = Field(default=5, ge=1, le=10)
     browserstack_username: str | None = None
     browserstack_access_key: str | None = None
+    orangehrm_browserstack_proxy: str | None = None
 
     session_secret_key: str
     jwt_secret_key: str

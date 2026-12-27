@@ -6,6 +6,7 @@ import { useFeatures } from "@/components/providers/FeatureFlagsProvider";
 import ManualExecutions from "@/components/projects/ManualExecutions";
 import VisualSpecificationPanel from "@/components/visual-lab/VisualSpecificationPanel";
 import ApprovedVisualRunPanel from "@/components/visual-lab/ApprovedVisualRunPanel";
+import AutomationPreview from "@/components/visual-lab/AutomationPreview";
 import Link from "next/link";
 import { DesignState, DesignStats } from "@/components/projects/DesignWorkspace";
 import { apiFetch } from "@/utils/api";
@@ -23,11 +24,14 @@ function ExecutionRouter() {
   const executionId = useSearchParams().get("execution");
   const [automationOpen, setAutomationOpen] = useState(false);
   const { projectId } = useParams<{ projectId: string }>();
+  const preview = enabled("automation_preview", "test_generation") && <AutomationPreview key={projectId} projectId={projectId} />;
   if (enabled("manual_test_results", "test_generation")) return <>
     <ManualExecutions key={`${projectId}:${executionId || "list"}`} projectId={projectId} executionId={executionId} />
+    {!executionId && preview}
     {enabled("automation_execution_ui", "test_execution_ui", "test_generation", "approved_visual_run_admission") && <details onToggle={event => setAutomationOpen(event.currentTarget.open)}><summary>Automation setup</summary>{automationOpen && <ExecutionWorkspace key={projectId} projectId={projectId} />}</details>}
   </>;
-  return <ExecutionWorkspace key={projectId} projectId={projectId} />;
+  if (preview && !enabled("automation_execution_ui", "test_execution_ui", "test_generation", "approved_visual_run_admission")) return preview;
+  return <>{preview}<ExecutionWorkspace key={projectId} projectId={projectId} /></>;
 }
 
 function ExecutionWorkspace({ projectId }: { projectId: string }) {

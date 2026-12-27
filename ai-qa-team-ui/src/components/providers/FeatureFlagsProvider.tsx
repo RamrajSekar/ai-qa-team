@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { apiFetch } from "@/utils/api";
 
 export type FeatureName =
+  | "automation_preview" | "orangehrm_automation"
   | "jira_story_import"
   | "knowledge_ask"
   | "knowledge_uploads" | "knowledge_media_processing" | "knowledge_image_interpretation"
@@ -79,6 +80,7 @@ export function FeatureRouteGuard({ children }: { children: ReactNode }) {
     return <div role="alert">Feature settings could not be loaded. <button className="workspace-button" onClick={retry}>Retry settings</button></div>;
   }
   if (segment === "test-execution" && ready && enabled("manual_test_results", "test_generation")) return children;
+  if (segment === "test-execution" && ready && enabled("automation_preview", "test_generation")) return children;
   if (["visual-lab", "test-execution", "execution-history"].includes(segment)) {
     if (!ready) return <p role="status">Loading features...</p>;
     if (!enabled("automation_execution_ui")) return <p role="status">Automation execution is hidden.</p>;

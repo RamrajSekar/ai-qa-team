@@ -44,13 +44,16 @@ class BrowserStackAdapter:
             raise RuntimeError("REMOTE_COMMAND_REJECTED")
         return value
 
-    def open(self):
-        self.cleanup_confirmed = False
-        result = self.call("POST", "session", {"capabilities": {"alwaysMatch": {
+    def capabilities(self):
+        return {
             "browserName": "chrome", "bstack:options": {"os": "Windows", "osVersion": "11",
                 "idleTimeout": 60, "projectName": "AI QA Squad development",
                 "sessionName": "Approved manifest browser readiness"},
-        }}}, session_creation=True)
+        }
+
+    def open(self):
+        self.cleanup_confirmed = False
+        result = self.call("POST", "session", {"capabilities": {"alwaysMatch": self.capabilities()}}, session_creation=True)
         identity = result.get("sessionId")
         if not isinstance(identity, str) or not SESSION_PATTERN.fullmatch(identity):
             raise RuntimeError("REMOTE_SESSION_INVALID")
