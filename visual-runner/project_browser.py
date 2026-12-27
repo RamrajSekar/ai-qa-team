@@ -25,6 +25,16 @@ CONTEXT = None
 SIGN_IN_CHECK_SECONDS = 15
 SNAPSHOT_START_LIMIT_SECONDS = 40
 MAX_SNAPSHOT_BASE64 = 32_768
+ACTION_LIBRARY = "project-actions-v2"
+CLICKABLE = "button,a,input[type='button'],input[type='submit'],input[type='radio'],[role='button'],[role='link'],[role='tab']"
+EDITABLE = "textarea,input:not([type]),input[type='text'],input[type='search'],input[type='email'],input[type='tel'],input[type='url'],input[type='number']"
+SELECT = "select:not([multiple])"
+TOGGLE = "input[type='checkbox']"
+VISIBLE_TEXT = "h1,h2,h3,h4,h5,h6,p,span,label,li,legend,[role='status'],[role='alert']"
+CONTROLS = ",".join((CLICKABLE, EDITABLE, SELECT, TOGGLE))
+CREDENTIAL_MARKER = re.compile(r"password|passwd|username|secret|token|otp|one-time-code|cc-|credit.?card|api.?key", re.I)
+KEYS = {"enter": "\ue007", "escape": "\ue00c", "tab": "\ue004", "arrowup": "\ue013", "arrowdown": "\ue015",
+        "arrowleft": "\ue012", "arrowright": "\ue014"}
 
 
 class SignInSubmitUnconfirmed(RuntimeError):
@@ -85,7 +95,11 @@ class BrowserCase:
         elements = self.browser.command("POST", "elements", {"using": "css selector", "value": query})
         if len(elements) > 120:
             return None
+        portable = self.payload.get("plan", {}).get("action_library") == ACTION_LIBRARY
+        deadline = monotonic() + 4 if portable else float("inf")
         for candidate in elements:
+            if monotonic() >= deadline:
+                return None
             path = "element/" + quote(candidate[ELEMENT_KEY], safe="")
             prop = "computedlabel" if clickable else "text"
             if (self.browser.command("GET", f"{path}/{prop}").strip() == label
@@ -139,11 +153,90 @@ class BrowserCase:
             return bool(self.named("h1,h2,h3,h4,h5,h6,[role='heading']", rule["value"]))
         if rule["kind"] == "login_form":
             return bool(element(self.browser, "form input[type='password']"))
+        if self.payload.get("plan", {}).get("action_library") == ACTION_LIBRARY:
+            return self.observe_portable(rule)
         raise ValueError("Unknown browser assertion")
+
+    def editable(self, target):
+        if CREDENTIAL_MARKER.search(target):
+            return None
+        field = self.named(EDITABLE, target, clickable=True)
+        if not field:
+            return None
+        for attribute in ("autocomplete", "name", "id"):
+            value = self.browser.command("GET", f"{field}/attribute/{attribute}") or ""
+            if CREDENTIAL_MARKER.search(value):
+                return None
+        return field
+
+    def option(self, target, value):
+        select = self.named(SELECT, target, clickable=True)
+        if not select:
+            return None
+        # Native option visibility is represented by the select while its popup is closed.
+        options = self.browser.command("POST", f"{select}/elements", {"using": "css selector",
+            "value": "option:not([hidden]):not([disabled])"})
+        if len(options) > 120:
+            return None
+        matches = []
+        deadline = monotonic() + 4
+        for option in options:
+            if monotonic() >= deadline:
+                return None
+            path = "element/" + quote(option[ELEMENT_KEY], safe="")
+            if self.browser.command("GET", f"{path}/text").strip() == value:
+                matches.append(path)
+                if len(matches) > 1:
+                    return None
+        return matches[0] if matches else None
+
+    def visible_text(self, value):
+        browser = self.browser
+        elements = browser.command("POST", "elements", {"using": "css selector", "value": VISIBLE_TEXT})
+        if len(elements) > 120:
+            return None
+        deadline = monotonic() + 4
+        for candidate in elements:
+            if monotonic() >= deadline:
+                return None
+            path = "element/" + quote(candidate[ELEMENT_KEY], safe="")
+            if browser.command("GET", f"{path}/text").strip() == value and browser.command("GET", f"{path}/displayed"):
+                return True
+        return False
+
+    def enabled(self, control):
+        return (self.browser.command("GET", f"{control}/enabled")
+                and self.browser.command("GET", f"{control}/attribute/aria-disabled") != "true")
+
+    def observe_portable(self, rule):
+        kind = rule["kind"]
+        if kind in {"visible_text", "hidden_text"}:
+            observed = self.visible_text(rule["value"])
+            return None if observed is None else observed is (kind == "visible_text")
+        if kind == "view":
+            location = urlsplit(self.browser.command("GET", "url"))
+            return (location.path or "/") == rule["value"]
+        if kind == "field_data":
+            element_path, command = self.editable(rule["target"]), "property/value"
+        elif kind == "selected_option":
+            element_path, command = self.option(rule["target"], rule["value"]), "selected"
+        elif kind == "toggle_state":
+            element_path, command = self.named(TOGGLE, rule["target"], clickable=True), "selected"
+        elif kind == "control_state":
+            control = self.named(CONTROLS, rule["target"], clickable=True)
+            return self.enabled(control) == rule["value"] if control else None
+        else:
+            raise ValueError("Unknown portable check")
+        if not element_path:
+            return None
+        expected = True if kind == "selected_option" else rule["value"]
+        return self.browser.command("GET", f"{element_path}/{command}") == expected
 
     def check(self, rule):
         if until(lambda: self.observe(rule)):
             return "passed"
+        if rule["kind"] in {"view", "field_data", "selected_option", "toggle_state", "control_state"}:
+            return "failed" if self.observe(rule) is False else "needs_review"
         # A missing/ambiguous element is inconclusive. A readable contradictory title is a failure.
         return "failed" if rule["kind"] == "title" and self.browser.command("GET", "title") else "needs_review"
 
@@ -183,10 +276,58 @@ class BrowserCase:
         self.step_reasons[identity] = reason
         raise RuntimeError("Approved sign-in could not be verified")
 
+    def perform_portable(self, operation):
+        kind = operation["kind"]
+        if kind == "open_view":
+            target = urljoin(self.url, operation["value"])
+            if not self.same_origin(target):
+                raise RuntimeError("Approved destination is outside the environment")
+            self.browser.command("POST", "url", {"url": target})
+            self.origin_check()
+            return True
+        self.origin_check()
+        if kind == "wait_until":
+            return bool(until(lambda: self.observe(operation["condition"])))
+        if kind == "scroll":
+            delta = 480 if operation["value"] == "down" else -480
+            self.browser.command("POST", "actions", {"actions": [{"id": "viewport", "type": "wheel",
+                "actions": [{"type": "scroll", "x": 0, "y": 0, "deltaX": 0, "deltaY": delta,
+                             "duration": 150, "origin": "viewport"}]}]})
+            return True
+        target = operation["target"]
+        if kind == "activate":
+            control = until(lambda: self.named(CLICKABLE, target, clickable=True))
+        elif kind in {"enter_data", "press_key"}:
+            control = until(lambda: self.editable(target))
+        elif kind == "select_option":
+            control = until(lambda: self.option(target, operation["value"]))
+        elif kind == "set_toggle":
+            control = until(lambda: self.named(TOGGLE, target, clickable=True))
+        else:
+            raise ValueError("Unknown portable action")
+        if not control or not self.enabled(control):
+            return False
+        self.origin_check()
+        if kind == "enter_data":
+            if self.browser.command("GET", f"{control}/attribute/readonly"):
+                return False
+            self.browser.command("POST", f"{control}/clear", {})
+            self.origin_check()
+            self.browser.command("POST", f"{control}/value", {"text": operation["value"]})
+        elif kind == "press_key":
+            self.browser.command("POST", f"{control}/value", {"text": KEYS[operation["value"]]})
+        elif kind == "activate":
+            self.browser.command("POST", f"{control}/click", {})
+        else:
+            selected = True if kind == "select_option" else operation["value"]
+            if self.browser.command("GET", f"{control}/selected") is not selected:
+                self.browser.command("POST", f"{control}/click", {})
+        return True
+
     def step(self, index):
         operation = self.payload["plan"]["steps"][index]["action"]
         kind = operation["kind"]
-        if index == 0 or kind == "open":
+        if (index == 0 and kind != "open_view") or kind == "open":
             self.open()
         if kind == "sign_in":
             self.sign_in_and_check(index, self.payload["plan"]["steps"][index]["check"])
@@ -200,7 +341,11 @@ class BrowserCase:
             self.origin_check()
             self.browser.command("POST", control + "/click", {})
         elif kind != "open":
-            raise ValueError("Unknown browser action")
+            if self.payload["plan"].get("action_library") != ACTION_LIBRARY:
+                raise ValueError("Unknown browser action")
+            if not self.perform_portable(operation):
+                self.outcomes[f"step:{index}"] = "needs_review" if kind == "wait_until" else "blocked"
+                raise RuntimeError("Approved condition or target unavailable")
         self.assert_result("step", index, self.payload["plan"]["steps"][index]["check"])
 
     def assert_result(self, prefix, index, rule):

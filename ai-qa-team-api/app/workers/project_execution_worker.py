@@ -53,7 +53,10 @@ async def private_payload(db, row, case, *, external_worker=False):
     browser_configured = browser in {"browserstack", "device"} if external_worker else worker_browser_configured(browser)
     if not browser_configured:
         raise HTTPException(409, "The browser is unavailable for this environment.")
-    plan, issues = compile_case(version["case"], url, host, manifest["credential_role"])
+    action_library = case["plan"].get("action_library")
+    if action_library and not settings.features.project_action_library:
+        raise HTTPException(409, "The portable action library is disabled.")
+    plan, issues = compile_case(version["case"], url, host, manifest["credential_role"], action_library=action_library)
     if issues or plan != case["plan"]:
         raise HTTPException(409, "Review the case before running automation.")
     payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": "local" if browser == "device" else browser}

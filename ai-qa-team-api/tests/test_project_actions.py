@@ -1,0 +1,49 @@
+import unittest
+
+from app.services.project_actions import VERSION
+from app.services.project_browser_plan import compile_case
+
+
+class PortableActionsTest(unittest.TestCase):
+    def compile(self, instruction, expected, library=VERSION):
+        case = {"procedure": [{"instruction": instruction, "expected": expected}],
+                "public_data": [{"name": "Sample name", "value": "Taylor"}]}
+        return compile_case(case, "https://qa.example.com/login", "qa.example.com", None, action_library=library)
+
+    def test_common_actions_use_a_versioned_plan(self):
+        pairs = [
+            ('Open "/orders"', 'View "/orders" is open', "open_view", "view"),
+            ('Activate "Save"', 'Text "Saved" is visible', "activate", "visible_text"),
+            ('Enter data "Sample name" in "Name"', 'Field "Name" has data "Sample name"', "enter_data", "field_data"),
+            ('Select "Standard" in "Plan"', 'Option "Standard" is selected in "Plan"', "select_option", "selected_option"),
+            ('Set toggle "Notify" off', 'Toggle "Notify" is off', "set_toggle", "toggle_state"),
+            ('Press Tab in "Name"', 'Control "Save" is enabled', "press_key", "control_state"),
+            ('Scroll down', 'Text "Details" is visible', "scroll", "visible_text"),
+            ('Wait until Text "Loading" is no longer visible', 'Control "Save" is enabled', "wait_until", "control_state"),
+        ]
+        for instruction, expected, action, check in pairs:
+            with self.subTest(action=action):
+                plan, issues = self.compile(instruction, expected)
+                self.assertEqual(issues, [])
+                self.assertEqual(plan["action_library"], VERSION)
+                self.assertEqual(plan["steps"][0]["action"]["kind"], action)
+                self.assertEqual(plan["steps"][0]["check"]["kind"], check)
+
+    def test_only_explicit_approved_data_relative_paths_and_allowed_keys_compile(self):
+        for instruction in (
+            'Open "https://another.example/orders"', 'Open "//another.example/orders"', 'Open "/orders?key=abc"',
+            'Open "/orders/%2e%2e"', 'Open "/orders/../other"', 'Open "/orders\\other"', 'Enter data "Missing" in "Name"',
+            'Press Alt in "Name"', 'Activate everything', 'Wait until the animation settles',
+        ):
+            with self.subTest(instruction=instruction):
+                plan, issues = self.compile(instruction, 'View "/orders" is open')
+                self.assertIsNone(plan["steps"][0]["action"])
+                self.assertTrue(issues)
+
+    def test_existing_plans_keep_the_legacy_representation(self):
+        plan, issues = self.compile('Click "Continue"', '"Review" heading is visible', library=None)
+        self.assertEqual(issues, [])
+        self.assertEqual(plan, {"steps": [{"action": {"kind": "click", "value": "Continue"},
+            "check": {"kind": "heading", "value": "Review"}}], "assertions": []})
+        _, issues = self.compile('Activate "Save"', 'Text "Saved" is visible', library=None)
+        self.assertEqual(len(issues), 2)

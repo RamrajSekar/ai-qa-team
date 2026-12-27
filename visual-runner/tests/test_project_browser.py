@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browserstack_tunnel import BrowserStackTunnel
-from project_browser import BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, main
+from project_browser import ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, main
 
 
 class ControlledBrowser:
@@ -31,6 +31,28 @@ class ControlledBrowser:
 
 
 class ProjectBrowserTests(unittest.TestCase):
+    def test_portable_action_stops_at_ambiguous_targets_and_sensitive_fields(self):
+        browser = ControlledBrowser("QA")
+        browser.location = "https://qa.example.com"
+        case = BrowserCase(browser, {"url": browser.location, "host": "qa.example.com"}, {}, {})
+        with (patch("project_browser.until", side_effect=lambda probe: probe()),
+              patch.object(case, "named", return_value=None)):
+            self.assertFalse(case.perform_portable({"kind": "activate", "target": "Save"}))
+        self.assertFalse(any(method == "POST" for method, _ in browser.commands))
+        self.assertIsNone(case.editable("Password"))
+        with self.assertRaises(RuntimeError):
+            case.perform_portable({"kind": "open_view", "value": "//other.example"})
+
+    def test_indeterminate_absence_does_not_pass_a_wait_or_check(self):
+        browser = ControlledBrowser("QA")
+        browser.location = "https://qa.example.com"
+        case = BrowserCase(browser, {"url": browser.location, "host": "qa.example.com",
+                                     "plan": {"action_library": ACTION_LIBRARY}}, {}, {})
+        rule = {"kind": "hidden_text", "value": "Loading"}
+        with (patch("project_browser.until", side_effect=lambda probe: probe()),
+              patch.object(case, "visible_text", return_value=None)):
+            self.assertFalse(case.perform_portable({"kind": "wait_until", "condition": rule}))
+            self.assertEqual(case.check(rule), "needs_review")
     def test_managed_tunnel_uses_a_private_config_and_binds_to_the_run_guard(self):
         with (TemporaryDirectory() as folder, patch("browserstack_tunnel.WindowsProcessTree") as process_tree,
               patch("browserstack_tunnel.ssl.enum_certificates",

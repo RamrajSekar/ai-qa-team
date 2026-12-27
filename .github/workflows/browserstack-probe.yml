@@ -11,6 +11,10 @@ on:
         description: "Qualify the restricted BrowserStack route on a fresh Windows runner"
         type: boolean
         default: false
+      portable_actions:
+        description: "Verify the common actions against a controlled form"
+        type: boolean
+        default: false
       execution:
         description: "AIQA hosted execution ID"
         type: string
@@ -34,13 +38,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12.12"
+          python-version: "3.12"
       - run: python -m pip install -r visual-runner/requirements.txt
       - name: Exercise the synthetic form on BrowserStack
         working-directory: visual-runner
         env:
           BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
           BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+          PORTABLE_ACTIONS_PROBE: ${{ inputs.portable_actions }}
         run: python -m linux.browserstack_probe
       - uses: actions/upload-artifact@v4
         if: always()
