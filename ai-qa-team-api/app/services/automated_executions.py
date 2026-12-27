@@ -82,7 +82,7 @@ class AutomatedExecutions:
     async def environments(self, project):
         require_available()
         rows = await self.db["environments"].find(
-            {"project_id": project}, {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1,
+            {"project_id": project}, {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "default_headed": 1,
                                     "credentials.role": 1, "credentials.password_configured": 1},
         ).limit(100).to_list(100)
         choices = []
@@ -94,6 +94,7 @@ class AutomatedExecutions:
             if not row.get("env_id"):
                 continue
             choices.append({"env_id": row["env_id"], "name": row.get("name") or row.get("env_type") or row["env_id"],
+                "default_headed": row.get("default_headed") is True,
                 "roles": [item["role"] for item in row.get("credentials", []) if item.get("password_configured")],
                 "browsers": [browser for browser in ("local", "browserstack") if browser_offered(browser, host)]})
         return choices
@@ -144,7 +145,7 @@ class AutomatedExecutions:
         if len({item.testcase_id for item in payload.cases}) != len(payload.cases):
             raise HTTPException(422, "Select each case once.")
         env = await self.db["environments"].find_one({"project_id": project, "env_id": payload.environment_id},
-            {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "revision": 1,
+            {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "revision": 1, "default_headed": 1,
              "credentials.role": 1, "credentials.password_configured": 1, "credentials.credential_id": 1})
         if not env:
             raise HTTPException(404, "Environment not found in this project.")
@@ -167,6 +168,7 @@ class AutomatedExecutions:
         selection = {"browser": payload.browser, "credential_id": credential["credential_id"] if credential else None,
                     "credential_role": payload.credential_role, "environment": {"host": host, **{key: env.get(key) for key in
                         ("env_id", "name", "env_type", "base_url", "revision")}}}
+        selection["environment"]["headed"] = payload.browser == "local" and env.get("default_headed") is True
         return selection, cases
 
     async def change_mode(self, project, execution_id, actor, selection):

@@ -241,7 +241,7 @@ def main():
                 threading.Thread(target=proxy.serve_forever, daemon=True).start()
                 try:
                     browser = DirectWebDriver(payload["chrome"], payload["driver"],
-                        f"http://127.0.0.1:{proxy.server_address[1]}", False, Path(workspace),
+                        f"http://127.0.0.1:{proxy.server_address[1]}", payload.get("headed") is True, Path(workspace),
                         lambda: None, telemetry=metrics.update, verbose=False)
                     try:
                         execute(browser, payload, outcomes, step_reasons)

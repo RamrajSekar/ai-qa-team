@@ -65,7 +65,7 @@ async def private_payload(db, row, case):
             raise HTTPException(409, "Save credentials for the selected role.")
         payload["credentials"] = {"username": credential["username"], "password": password}
     if browser == "local":
-        payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver)
+        payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver, headed=saved.get("headed") is True)
     else:
         payload["provider"] = {"username": settings.browserstack_username, "access_key": settings.browserstack_access_key,
                                "proxy": settings.project_automation_browserstack_proxies[host]}

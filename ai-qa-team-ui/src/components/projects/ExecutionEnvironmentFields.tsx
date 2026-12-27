@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/utils/api";
 
-type Environment = { env_id: string; name: string; roles: string[]; browsers: string[] };
+type Environment = { env_id: string; name: string; roles: string[]; browsers: string[]; default_headed?: boolean };
 export type EnvironmentSelection = { environment_id: string; browser: string; credential_role: string | null };
 export const emptyEnvironmentSelection: EnvironmentSelection = { environment_id: "", browser: "", credential_role: null };
 const browserLabels: Record<string, string> = { local: "Local Chrome", browserstack: "BrowserStack" };
@@ -39,6 +39,9 @@ export default function ExecutionEnvironmentFields({ projectId, value, onChange,
       <option value="">{environment && !environment.browsers.length ? "No browser configured for this environment" : "Select a browser"}</option>
       {Object.entries(browserLabels).map(([key, label]) => <option key={key} value={key} disabled={!environment?.browsers.includes(key)}>{label}</option>)}
     </select></label>
+    {value.browser === "local" && environment && <p className="workspace-metadata">
+      {environment.default_headed ? "Chrome opens on the worker’s desktop." : "Chrome runs headless."}
+    </p>}
     <label>Credential role<select aria-label="Credential role" value={value.credential_role || ""} disabled={disabled || !environment}
       onChange={event => onChange({ ...value, credential_role: event.target.value || null })}>
       <option value="">No saved login</option>{environment?.roles.map(item => <option key={item}>{item}</option>)}
