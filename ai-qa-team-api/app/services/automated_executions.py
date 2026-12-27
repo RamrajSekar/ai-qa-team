@@ -20,10 +20,15 @@ EXECUTIONS = "manual_test_executions"  # Existing execution history and erasure 
 TERMINAL = {"passed", "failed", "blocked", "needs_review", "cancelled"}
 
 
-class AutomatedExecutionInput(ManualExecutionInput):
+class AutomationReadinessInput(Contract):
+    cases: list[SelectedCase] = Field(min_length=1, max_length=10)
     environment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
     browser: Literal["local", "browserstack"]
     credential_role: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class AutomatedExecutionInput(AutomationReadinessInput, ManualExecutionInput):
+    require_ready: bool = False
 
 
 class ExecutionModeInput(Contract):
@@ -96,12 +101,14 @@ class AutomatedExecutions:
     async def create(self, project, actor, payload):
         require_available()
         identity = digest([POLICY, project, actor, payload.idempotency_key])
-        fingerprint = digest(payload.model_dump())
+        fingerprint = digest(payload.model_dump(exclude=set() if payload.require_ready else {"require_ready"}))
         scope = {"_id": identity, "project_id": project}
         existing = await self.rows.find_one(scope)
         if existing:
             return self.match(existing, fingerprint)
         manifest, states = await self.prepare(project, payload)
+        if payload.require_ready and any(case["issues"] for case in manifest["cases"]):
+            raise HTTPException(409, "Automation readiness changed. Check readiness again before creating the execution.")
         row = {**scope, "execution_id": uuid4().hex, "schema_version": POLICY, "manifest": manifest,
                "manifest_digest": digest([project, manifest], settings.jwt_secret_key.encode()),
                "request_digest": fingerprint, "case_runs": states, "lifecycle": self.initial_state(states),
@@ -119,6 +126,21 @@ class AutomatedExecutions:
     async def prepare(self, project, payload):
         if not payload.title.strip() or not payload.release_cycle.strip():
             raise HTTPException(422, "Enter a title and Release/Cycle details.")
+        selection, cases = await self.prepare_cases(project, payload)
+        manifest = {"title": payload.title.strip(), "release_cycle": payload.release_cycle.strip(), "mode": "automated",
+                    "adapter": POLICY, **selection, "cases": cases}
+        states = [{"verdict": "needs_review" if case["issues"] else None, "checks": {}} for case in cases]
+        return manifest, states
+
+    async def readiness(self, project, payload):
+        require_available()
+        _, cases = await self.prepare_cases(project, payload)
+        return {"cases": [
+            {"testcase_id": case["testcase_id"], "version_id": case["specification"]["version_id"], "issues": case["issues"]}
+            for case in cases
+        ]}
+
+    async def prepare_cases(self, project, payload):
         if len({item.testcase_id for item in payload.cases}) != len(payload.cases):
             raise HTTPException(422, "Select each case once.")
         env = await self.db["environments"].find_one({"project_id": project, "env_id": payload.environment_id},
@@ -134,7 +156,7 @@ class AutomatedExecutions:
                            and item.get("password_configured") and item.get("credential_id")), None)
         if payload.credential_role and not credential:
             raise HTTPException(422, "Select a current environment role with a saved password.")
-        cases, states = [], []
+        cases = []
         for selected in payload.cases:
             version, _ = await self.design.eligible(project, selected.testcase_id)
             if not version or version["version_id"] != selected.version_id:
@@ -142,12 +164,10 @@ class AutomatedExecutions:
             plan, issues = compile_case(version["case"], url, host, payload.credential_role)
             cases.append({"testcase_id": selected.testcase_id, "specification": self.design.specification(version), "plan": plan,
                           "issues": issues})
-            states.append({"verdict": "needs_review" if issues else None, "checks": {}})
-        manifest = {"title": payload.title.strip(), "release_cycle": payload.release_cycle.strip(), "mode": "automated",
-                    "adapter": POLICY, "browser": payload.browser, "credential_id": credential["credential_id"] if credential else None,
+        selection = {"browser": payload.browser, "credential_id": credential["credential_id"] if credential else None,
                     "credential_role": payload.credential_role, "environment": {"host": host, **{key: env.get(key) for key in
-                        ("env_id", "name", "env_type", "base_url", "revision")}}, "cases": cases}
-        return manifest, states
+                        ("env_id", "name", "env_type", "base_url", "revision")}}}
+        return selection, cases
 
     async def change_mode(self, project, execution_id, actor, selection):
         require_available()

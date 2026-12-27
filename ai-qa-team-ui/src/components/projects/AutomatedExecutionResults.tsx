@@ -14,7 +14,6 @@ export interface AutomatedExecution {
   execution_id: string;
   manifest_digest: string;
   lifecycle: string;
-  completed_count: number;
   can_run?: boolean;
   can_change_mode?: boolean;
   case_runs: CaseRun[];
@@ -38,6 +37,9 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
   const active = ["queued", "running", "cancelling"].includes(execution.lifecycle);
   const root = `/projects/${encodeURIComponent(projectId)}`;
   const { manifest } = execution;
+  const checkedCases = execution.case_runs.filter(run => Object.values(run.checks).some(check => check !== "not_run")).length;
+  const attentionCases = execution.case_runs.filter(run => run.verdict === "needs_review" || run.verdict === "blocked").length;
+  const hasUnreadyCases = manifest.cases.some(item => item.issues.length > 0);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -75,11 +77,11 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
     <section className="space-y-2">
       <div className="design-record-heading"><h2 className="text-xl font-semibold">{manifest.title}</h2><DesignBadge>{label(execution.lifecycle)}</DesignBadge></div>
       <p className="whitespace-pre-wrap">Release / Cycle: {manifest.release_cycle}</p>
-      <p>Automated · {manifest.browser === "local" ? "Local Chrome" : "BrowserStack"} · {execution.completed_count}/{manifest.cases.length} cases evaluated</p>
+      <p>Automated · {manifest.browser === "local" ? "Local Chrome" : "BrowserStack"} · {checkedCases}/{manifest.cases.length} cases with step results{attentionCases > 0 ? ` · ${attentionCases} need attention` : ""}</p>
       <p className="break-all">{manifest.environment.name || manifest.environment.env_type || manifest.environment.env_id} · {manifest.environment.base_url}</p>
       {execution.lifecycle === "queued" && manifest.browser === "local" && <p>Waiting for the Local Chrome worker to pick up this execution.</p>}
       {execution.can_run && execution.lifecycle === "not_started" && <button className="workspace-button workspace-primary"
-        type="button" disabled={busy} onClick={() => void control("start")}>Run automation</button>}
+        type="button" disabled={busy} onClick={() => void control("start")}>{hasUnreadyCases ? "Run ready cases" : "Run automation"}</button>}
       {execution.can_run && (execution.lifecycle === "queued" || execution.lifecycle === "running") && <button className="workspace-button"
         type="button" disabled={busy} onClick={() => void control("cancel")}>Cancel automation</button>}
       {error && <p role="alert">{error}</p>}
@@ -93,6 +95,9 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
             <td><DesignBadge>{label(run?.verdict || "not_run")}</DesignBadge>{run?.reason && <p>{run.reason}</p>}</td>
             <td>
               {item.issues.length > 0 && <ul className="list-disc pl-5">{item.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+              {item.issues.length > 0 && <Link className="design-source-link" href={`${root}/testcases?edit=${encodeURIComponent(item.testcase_id)}`}>Review or edit case</Link>}
+              {run?.verdict === "needs_review" && !item.issues.length && !run.reason &&
+                <p>The browser could not confirm a required step or expected result. Review the first step marked Needs review.</p>}
               <details><summary>Step results</summary>
                 <ol className="list-decimal space-y-2 pl-5">{item.specification.case.procedure.map((step, stepIndex) => <li key={stepIndex}>
                   <p>{step.instruction}</p><p>Expected: {step.expected}</p><p>{label(run?.checks[`step:${stepIndex}`] || "not_run")}</p>

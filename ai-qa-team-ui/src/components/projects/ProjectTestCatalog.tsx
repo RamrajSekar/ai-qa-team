@@ -170,22 +170,29 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
   const openedReview=useRef("");
   useEffect(()=>{
     if(loading)return;
-    const identity=new URL(window.location.href).searchParams.get("review");
+    const params = new URL(window.location.href).searchParams;
+    const edit = kind === "testcases" ? params.get("edit") : null;
+    if (edit && !user) return;
+    const identity = edit || params.get("review");
     if(!identity||!/^[-A-Za-z0-9_]{1,80}$/.test(identity))return;
-    const key=`${projectId}:${kind}:${identity}`;
+    const key=`${projectId}:${kind}:${identity}:${edit ? "edit" : "review"}`;
     if(openedReview.current===key)return;
-    openedReview.current=key;
     const controller=new AbortController();
     const local=kind==="scenarios"?scenarios.find(item=>item.scenario_id===identity):cases.find(item=>item.testcase_id===identity);
     void (async()=>{
       try{
         const response=local?{ok:true,data:local}:await apiFetch(kind==="scenarios"?`/scenarios/${encodeURIComponent(identity)}?project_id=${encodeURIComponent(projectId)}`:`/testcases/testcases/${encodeURIComponent(identity)}`,{signal:controller.signal});
         if(!response.ok||response.data?.project_id!==projectId)throw new Error("Review item is unavailable in this project.");
-        if(!controller.signal.aborted){if(kind==="scenarios")setSelected(response.data);else setReviewCase(response.data);}
+        if (!controller.signal.aborted) {
+          openedReview.current = key;
+          if (kind === "scenarios") setSelected(response.data);
+          else if (edit && response.data.created_by === user?.email) setEditingCase(response.data);
+          else setReviewCase(response.data);
+        }
       }catch{if(!controller.signal.aborted)setActionError("Review item is unavailable in this project.");}
     })();
     return()=>controller.abort();
-  },[loading,projectId,kind,scenarios,cases]);
+  },[loading,projectId,kind,scenarios,cases,user?.email]);
 
   async function removeRecord(id: string) {
     setDeleting(true);

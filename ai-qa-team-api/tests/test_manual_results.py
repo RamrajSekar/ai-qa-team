@@ -141,6 +141,18 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
             request = {"title": "Release check", "release_cycle": "Cycle 1", "environment_id": "E1",
                        "browser": "local", "idempotency_key": "b" * 32,
                        "cases": [{"testcase_id": "TC1", "version_id": version["version_id"]}]}
+            preview = {key: request[key] for key in ("environment_id", "browser", "cases")}
+            readiness = self.base + "/automation-readiness"
+            version["case"]["assertions"] = ["Check the visual styling"]
+            review = await self.client.post(readiness, json=preview)
+            self.assertEqual(review.json()["cases"][0]["issues"], ["Additional expectation 1: check is unsupported."])
+            rejected = await self.client.post(self.base + "/executions/automated", json={**request, "require_ready": True})
+            self.assertEqual(rejected.status_code, 409)
+            self.assertEqual(self.db["manual_test_executions"].docs, [])
+            del version["case"]["assertions"]
+            ready = await self.client.post(readiness, json=preview)
+            self.assertEqual(ready.json(), {"cases": [{**preview["cases"][0], "issues": []}]})
+            self.assertEqual(ready.headers["cache-control"], "private, no-store")
             created = await self.client.post(self.base + "/executions/automated", json=request)
             self.assertEqual(created.status_code, 201, created.text)
             execution = self.base + "/executions/" + created.json()["execution_id"]
