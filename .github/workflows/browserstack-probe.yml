@@ -7,13 +7,17 @@ on:
         description: "Run one synthetic visual button experiment (uses one model call)"
         type: boolean
         default: false
+      managed_route:
+        description: "Qualify the restricted BrowserStack route on a fresh Windows runner"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   probe:
-    if: github.event_name == 'workflow_dispatch' && !inputs.visual_button
+    if: github.event_name == 'workflow_dispatch' && !inputs.visual_button && !inputs.managed_route
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -39,7 +43,7 @@ jobs:
           retention-days: 7
 
   visual-button:
-    if: github.event_name == 'workflow_dispatch' && inputs.visual_button
+    if: github.event_name == 'workflow_dispatch' && inputs.visual_button && !inputs.managed_route
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -64,3 +68,32 @@ jobs:
           path: ${{ runner.temp }}/browserstack-fixture/button-*.png
           if-no-files-found: ignore
           retention-days: 7
+
+  managed-route:
+    if: github.event_name == 'workflow_dispatch' && inputs.managed_route
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.12"
+      - run: python -m pip install -r visual-runner/requirements.txt
+      - name: Verify the restricted route on clean Windows
+        working-directory: visual-runner
+        env:
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'aiqa-browserstack'
+          $archive = Join-Path $env:RUNNER_TEMP 'aiqa-browserstack.zip'
+          Invoke-WebRequest 'https://local-downloads.browserstack.com/BrowserStackLocal-win32.zip' -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $folder
+          $binary = Join-Path $folder 'BrowserStackLocal.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $binary
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'BrowserStack, Inc.') {
+            throw 'Untrusted BrowserStack Local binary.'
+          }
+          python -m browserstack_route_probe $binary
