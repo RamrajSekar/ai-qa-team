@@ -47,13 +47,18 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
-def browser_configured(browser, host):
+def browser_offered(browser, host):
+    # A Local Chrome worker can connect after the API queues the execution.
+    return browser == "local" or bool(settings.project_automation_browserstack_proxies.get(host))
+
+
+def worker_browser_configured(browser, host=None):
     if not settings.visual_runner_python:
         return False
     if browser == "local":
         return bool(settings.visual_runner_chrome and settings.visual_runner_driver)
     return bool(settings.browserstack_username and settings.browserstack_access_key
-                and settings.project_automation_browserstack_proxies.get(host))
+                and (browser_offered(browser, host) if host is not None else settings.project_automation_browserstack_proxies))
 
 
 def summarize(row):
@@ -85,7 +90,7 @@ class AutomatedExecutions:
                 continue
             choices.append({"env_id": row["env_id"], "name": row.get("name") or row.get("env_type") or row["env_id"],
                 "roles": [item["role"] for item in row.get("credentials", []) if item.get("password_configured")],
-                "browsers": [browser for browser in ("local", "browserstack") if browser_configured(browser, host)]})
+                "browsers": [browser for browser in ("local", "browserstack") if browser_offered(browser, host)]})
         return choices
 
     async def create(self, project, actor, payload):
@@ -123,7 +128,7 @@ class AutomatedExecutions:
             raise HTTPException(404, "Environment not found in this project.")
         url = env.get("base_url", "")
         host = target_host(url)
-        if not browser_configured(payload.browser, host):
+        if not browser_offered(payload.browser, host):
             raise HTTPException(409, "The selected browser is unavailable for this environment.")
         credential = next((item for item in env.get("credentials", []) if item.get("role") == payload.credential_role
                            and item.get("password_configured") and item.get("credential_id")), None)
@@ -140,8 +145,8 @@ class AutomatedExecutions:
             states.append({"verdict": "needs_review" if issues else None, "checks": {}})
         manifest = {"title": payload.title.strip(), "release_cycle": payload.release_cycle.strip(), "mode": "automated",
                     "adapter": POLICY, "browser": payload.browser, "credential_id": credential["credential_id"] if credential else None,
-                    "credential_role": payload.credential_role, "environment": {key: env.get(key) for key in
-                        ("env_id", "name", "env_type", "base_url", "revision")}, "cases": cases}
+                    "credential_role": payload.credential_role, "environment": {"host": host, **{key: env.get(key) for key in
+                        ("env_id", "name", "env_type", "base_url", "revision")}}, "cases": cases}
         return manifest, states
 
     async def change_mode(self, project, execution_id, actor, selection):

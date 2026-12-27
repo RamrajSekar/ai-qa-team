@@ -77,6 +77,7 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
       <p className="whitespace-pre-wrap">Release / Cycle: {manifest.release_cycle}</p>
       <p>Automated · {manifest.browser === "local" ? "Local Chrome" : "BrowserStack"} · {execution.completed_count}/{manifest.cases.length} cases evaluated</p>
       <p className="break-all">{manifest.environment.name || manifest.environment.env_type || manifest.environment.env_id} · {manifest.environment.base_url}</p>
+      {execution.lifecycle === "queued" && manifest.browser === "local" && <p>Waiting for the Local Chrome worker to pick up this execution.</p>}
       {execution.can_run && execution.lifecycle === "not_started" && <button className="workspace-button workspace-primary"
         type="button" disabled={busy} onClick={() => void control("start")}>Run automation</button>}
       {execution.can_run && (execution.lifecycle === "queued" || execution.lifecycle === "running") && <button className="workspace-button"

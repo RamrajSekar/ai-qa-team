@@ -12,13 +12,14 @@ POLICY = "project-browser-v1"
 
 def available():
     return (settings.features.project_automation and settings.features.manual_test_results
-            and settings.features.test_generation and settings.app_env.lower() in {"development", "local", "test"}
+            and settings.features.test_generation
+            and settings.app_env.lower() in {"development", "local", "test", "production", "prod"}
             and not settings.features.platform_customer_deletion)
 
 
 def require_available():
     if not available():
-        raise HTTPException(403, "Project automation is enabled in development only.")
+        raise HTTPException(403, "Project automation is unavailable in this deployment.")
 
 
 def target_host(url):
