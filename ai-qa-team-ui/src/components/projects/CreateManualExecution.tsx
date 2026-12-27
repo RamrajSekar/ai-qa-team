@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
@@ -15,6 +15,7 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
   projectId: string; cases: SelectedCase[]; onClose: () => void; automationEnabled?: boolean;
 }) {
   const router = useRouter();
+  const formId = useId();
   const [title, setTitle] = useState(""); const [release, setRelease] = useState("");
   const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   const [mode, setMode] = useState<Mode>("manual");
@@ -70,11 +71,20 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not create the execution."); }
     finally { setBusy(false); }
   }
-  return <WorkspaceDialog open title={automationEnabled ? "Create test execution" : "Create manual test execution"} onClose={onClose} busy={busy} className="workspace-dialog-wide">
-    <form className="design-page manual-results" onSubmit={event => {
+  return <WorkspaceDialog open visibleHeader title={automationEnabled ? "Create test execution" : "Create manual test execution"}
+    heading="Create Test Execution" description="Pin up to 10 current approved cases." onClose={onClose} busy={busy}
+    className="workspace-dialog-wide" actions={<>
+      <button type="button" className="workspace-button" disabled={busy} onClick={onClose}>{locked ? "Close" : "Cancel"}</button>
+      {!automated && <button type="submit" form={formId} className="workspace-button workspace-primary" disabled={busy || !validTitle}>Create manual execution</button>}
+      {ready.length > 0 && (created.automated ? <Link className="workspace-button workspace-primary" href={created.automated}>Open automated execution</Link>
+        : <button type="button" className="workspace-button workspace-primary" disabled={busy || !validTitle} onClick={() => void create("automated", ready)}>{split ? "Create execution for ready cases" : "Create automated execution"}</button>)}
+      {manualOnly.length > 0 && (created.manual ? <Link className="workspace-button" href={created.manual}>Open manual execution</Link>
+        : <button type="button" className="workspace-button" disabled={busy || !validTitle} onClick={() => void create("manual", manualOnly)}>Create manual execution for remaining cases</button>)}
+    </>}>
+    <form id={formId} className="design-page manual-results" onSubmit={event => {
       event.preventDefault();
       if (!busy && !automated && validTitle) void create("manual", cases);
-    }}><header><h2 className="text-xl font-semibold">Create Test Execution</h2><p>Pin up to 10 current approved cases.</p></header>
+    }}>
       <label>Execution title<input required maxLength={240} value={title} disabled={busy || locked} onChange={event => setTitle(event.target.value)} /></label>
       <label>Release / Cycle details<textarea required rows={4} maxLength={2000} value={release} disabled={busy || locked} onChange={event => setRelease(event.target.value)} placeholder="Release, sprint, build and testing context. No credentials or personal data." /></label>
       {automationEnabled ? <label>Mode<select aria-label="Mode" value={mode} disabled={busy || locked} onChange={event => { setError(""); setReadiness(undefined); setMode(event.target.value === "automated" ? "automated" : "manual"); }}>
@@ -93,14 +103,6 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
         </div>{!!check?.issues.length && <ul className="list-disc pl-5">{check.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}</li>;
       })}</ul>
       {error && <p role="alert">{error}</p>}
-      <div className="design-row-actions">
-        <button type="button" className="workspace-button" disabled={busy} onClick={onClose}>{locked ? "Close" : "Cancel"}</button>
-        {!automated && <button className="workspace-button workspace-primary" disabled={busy || !validTitle}>Create manual execution</button>}
-        {ready.length > 0 && (created.automated ? <Link className="workspace-button workspace-primary" href={created.automated}>Open automated execution</Link>
-          : <button type="button" className="workspace-button workspace-primary" disabled={busy || !validTitle} onClick={() => void create("automated", ready)}>{split ? "Create execution for ready cases" : "Create automated execution"}</button>)}
-        {manualOnly.length > 0 && (created.manual ? <Link className="workspace-button" href={created.manual}>Open manual execution</Link>
-          : <button type="button" className="workspace-button" disabled={busy || !validTitle} onClick={() => void create("manual", manualOnly)}>Create manual execution for remaining cases</button>)}
-      </div>
     </form>
   </WorkspaceDialog>;
 }

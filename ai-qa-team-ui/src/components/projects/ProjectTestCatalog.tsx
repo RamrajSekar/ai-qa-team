@@ -284,8 +284,9 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       </>}
       {creatingExecution && <CreateManualExecution projectId={projectId} cases={selectedCases}
         automationEnabled={canApprove && enabled("project_automation")} onClose={() => setCreatingExecution(false)} />}
-      {reviewCase && <WorkspaceDialog open title={`Review test case: ${reviewCase.title}`} onClose={() => { setReviewCase(null); void loadSummaries(cases); }} className="workspace-dialog-wide">
-        <div className="design-page"><header><p className="workspace-eyebrow">{reviewCase.testcase_id} · Test design</p><h2 className="text-xl font-semibold">{reviewCase.title}</h2><p>{reviewCase.description || reviewCase.purpose}</p></header>
+      {reviewCase && <WorkspaceDialog open visibleHeader title={`Review test case: ${reviewCase.title}`} heading={reviewCase.title}
+        description={`${reviewCase.testcase_id} · Test design`} onClose={() => { setReviewCase(null); void loadSummaries(cases); }} className="workspace-dialog-wide">
+        <div className="design-page">{(reviewCase.description || reviewCase.purpose) && <p>{reviewCase.description || reviewCase.purpose}</p>}
           <details open><summary>Steps and expected results</summary><ol className="list-decimal pl-6 space-y-2">{reviewCase.steps.map((step, i) => <li key={i}><p>{step.description || step.action}</p><p>Expected result — {step.expected || "No explicit expected result recorded"}</p></li>)}</ol></details>
           {(reviewCase.knowledge_version_id || reviewCase.requirements_context_id) && <details>
             <summary>Test context</summary>

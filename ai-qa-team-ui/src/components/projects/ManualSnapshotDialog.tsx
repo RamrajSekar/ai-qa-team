@@ -135,9 +135,8 @@ export default function ManualSnapshotDialog({ base, initialRunId, results, onCl
   const [runId, setRunId] = useState(initialRunId);
   const [busy, setBusy] = useState(false);
   const path = `${base}/snapshots${caseId ? `?case_id=${encodeURIComponent(caseId)}` : runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`;
-  return <WorkspaceDialog open title="Execution snapshots" onClose={onClose} busy={busy} className="workspace-dialog-wide">
+  return <WorkspaceDialog open visibleHeader title="Execution snapshots" onClose={onClose} busy={busy} className="workspace-dialog-wide">
     <div className="space-y-4">
-      <h2 className="text-xl font-semibold">Execution snapshots</h2>
       {caseId ? <p>Review and redact credentials and personal data before uploading a snapshot.</p> : <label className="flex flex-wrap items-center gap-2">
         Attach to
         <select value={runId} disabled={busy} onChange={event => setRunId(event.target.value)}>
