@@ -56,7 +56,7 @@ def encrypt_secrets(document, passwords, auth_token):
 
 def public_environment(document):
     """Never decrypt on the read/API path, including legacy plaintext records."""
-    result = {key: value for key, value in document.items() if key not in ("_id", "secret_payload")}
+    result = {key: value for key, value in document.items() if key not in ("_id", "secret_payload", "execution_device")}
     result["id"] = str(document.get("_id", document.get("id", "")))
     result["revision"] = document.get("revision", 0)
     result["credentials"] = [

@@ -77,6 +77,16 @@ def scope_for(project, execution_id):
             "manifest.browser": "browserstack", "github_dispatch": True}
 
 
+def slot_for(row):
+    from app.workers.approved_workflow_worker import SLOT
+
+    if row.get("device_dispatch"):
+        return "project-browser-device:" + row["device_dispatch"]
+    if row["manifest"].get("browserstack_connection") == "own":
+        return "project-browser-account:" + row["manifest"]["browserstack_account"]
+    return SLOT
+
+
 async def expire(rows, scope):
     from app.services.automated_executions import utcnow
 
@@ -87,45 +97,44 @@ async def expire(rows, scope):
         return
     queued = row["lifecycle"] == "queued"
     cancelled = row["lifecycle"] == "cancelling"
-    reason = ("The GitHub worker did not claim this execution in time." if queued else
-              "The GitHub worker stopped reporting. Browser cleanup requires confirmation.")
+    reason = ("The worker did not claim this execution in time." if queued else
+              "The worker stopped reporting. Browser cleanup requires confirmation.")
     verdict = "cancelled" if cancelled else "blocked" if queued else "needs_review"
     await rows.update_one({**scope, "lifecycle": row["lifecycle"], "lease_expires_at": {"$lte": now}},
         {"$set": {"lifecycle": "cancelled" if cancelled else "completed",
                   "case_runs": [{"verdict": verdict, "checks": {}, "reason": reason}]}})
 
 
-async def claim(db, rows, scope, run_id):
+async def claim(db, rows, scope, run_id, *, binding="github_run_id"):
     from app.services.automated_executions import utcnow
-    from app.workers.approved_workflow_worker import SLOT
     from app.workers.project_execution_worker import private_payload
 
     await expire(rows, scope)
     row = await rows.find_one({**scope, "lifecycle": "queued"})
-    if not row or (row.get("github_run_id") and row["github_run_id"] != run_id):
+    if not row or (row.get(binding) and row[binding] != run_id):
         raise HTTPException(409, "Execution is no longer claimable.")
-    if not row.get("github_run_id"):
-        raise HTTPException(425, "Still linking this execution to GitHub.")
+    if not row.get(binding):
+        raise HTTPException(425, "Still assigning this execution to the worker.")
     if len(row["manifest"]["cases"]) != 1 or len(row["case_runs"]) != 1:
         raise HTTPException(409, "Hosted BrowserStack supports one approved case per run.")
     try:
-        payload = await private_payload(db, row, row["manifest"]["cases"][0], github_hosted=True)
+        payload = await private_payload(db, row, row["manifest"]["cases"][0], external_worker=True)
     except HTTPException:
-        await rows.update_one({**scope, "lifecycle": "queued", "github_run_id": run_id},
+        await rows.update_one({**scope, "lifecycle": "queued", binding: run_id},
             {"$set": {"lifecycle": "completed", "case_runs": [{"verdict": "blocked", "checks": {},
                       "reason": "The approved case, environment or project access changed. Create a new execution."}]}})
         raise HTTPException(409, "The approved case is no longer ready.") from None
     slots = db["approved_visual_execution_slots"]
-    lease = {"_id": SLOT, "run_id": row["execution_id"], "token": run_id}
+    lease = {"_id": slot_for(row), "run_id": row["execution_id"], "token": run_id}
     now = utcnow()
     opens_before = now + timedelta(seconds=30)
     await slots.delete_one({"_id": SLOT, "expires_at": {"$lte": now}})
     try:
         await slots.insert_one({**lease, "expires_at": opens_before})
     except DuplicateKeyError:
-        raise HTTPException(425, "Waiting for BrowserStack capacity.") from None
+        raise HTTPException(425, "Waiting for browser capacity.") from None
     updated = await rows.find_one_and_update(
-        {**scope, "lifecycle": "queued", "github_run_id": run_id, "lease_expires_at": {"$gt": now}},
+        {**scope, "lifecycle": "queued", binding: run_id, "lease_expires_at": {"$gt": now}},
         {"$set": {"lifecycle": "running", "execution_token": run_id, "lease_expires_at": now + timedelta(seconds=150)}},
         return_document=ReturnDocument.AFTER)
     if not updated:
@@ -137,13 +146,12 @@ async def claim(db, rows, scope, run_id):
     return payload
 
 
-async def finish(db, rows, scope, run_id, report):
+async def finish(db, rows, scope, run_id, report, *, binding="github_run_id"):
     from app.services.automated_executions import utcnow
-    from app.workers.approved_workflow_worker import SLOT
     from app.workers.orangehrm_automation_worker import sign_in_messages
     from app.workers.project_execution_worker import check_ids
 
-    fence = {**scope, "github_run_id": run_id, "execution_token": run_id}
+    fence = {**scope, binding: run_id, "execution_token": run_id}
     row = await rows.find_one({**fence, "lifecycle": {"$in": ["running", "cancelling"]},
                                "lease_expires_at": {"$gt": utcnow()}})
     if not row:
@@ -173,6 +181,6 @@ async def finish(db, rows, scope, run_id, report):
             {"$set": {"lifecycle": terminal, "case_runs": [{**case, "verdict": "cancelled" if active == "cancelling" else verdict}]}})
         if changed.matched_count:
             if confirmed:
-                await db["approved_visual_execution_slots"].delete_one({"_id": SLOT, "run_id": row["execution_id"], "token": run_id})
+                await db["approved_visual_execution_slots"].delete_one({"_id": slot_for(row), "run_id": row["execution_id"], "token": run_id})
             return
     raise HTTPException(409, "The execution lease expired.")

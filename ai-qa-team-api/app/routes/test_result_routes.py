@@ -10,7 +10,7 @@ from app.models.approved_visual_run import Contract
 from app.routes.approved_visual_runs import actor_id
 from app.services.test_results import TestResults
 from app.services.automated_executions import EXECUTIONS, AutomationReadinessInput, AutomatedExecutionInput, AutomatedExecutions, ExecutionModeInput, StartExecutionInput, utcnow
-from app.services import github_browserstack
+from app.services import github_browserstack, project_execution_devices
 from app.services.project_browser_plan import available as project_automation_available
 from app.services.manual_test_snapshots import IMAGE_FORMATS, MAX_BYTES, MAX_IMAGES, ManualTestSnapshots
 from app.utils.auth_dependency import get_current_user
@@ -55,7 +55,11 @@ async def claim_github_execution(project_id: str, execution_id: RunId, response:
 @router.post("/executions/{execution_id}/github/session", status_code=204)
 async def register_github_browser(project_id: str, execution_id: RunId, payload: BrowserSession, run_id=Depends(github_worker)):
     scope = github_browserstack.scope_for(project_id, execution_id)
-    updated = await db[EXECUTIONS].update_one({**scope, "github_run_id": run_id, "execution_token": run_id,
+    await register_worker_session({**scope, "github_run_id": run_id, "execution_token": run_id}, payload)
+
+
+async def register_worker_session(scope, payload):
+    updated = await db[EXECUTIONS].update_one({**scope,
         "lease_expires_at": {"$gt": utcnow()}, "lifecycle": {"$in": ["running", "cancelling"]},
         "remote_session_id": {"$in": [None, payload.session_id]}}, {"$set": {"remote_session_id": payload.session_id}})
     if not updated.matched_count:
@@ -74,6 +78,52 @@ async def check_github_execution(project_id: str, execution_id: RunId, run_id=De
 async def finish_github_execution(project_id: str, execution_id: RunId, payload: GithubBrowserReport,
                                   run_id=Depends(github_worker)):
     await github_browserstack.finish(db, db[EXECUTIONS], github_browserstack.scope_for(project_id, execution_id), run_id, payload)
+
+
+async def paired_device(project_id: str, env_id: str, authorization: Annotated[str | None, Header()] = None):
+    return await project_execution_devices.authenticate(db, project_id, env_id, authorization)
+
+
+@router.get("/devices/{env_id}/next")
+async def next_device_execution(project_id: str, env_id: str, response: Response, device=Depends(paired_device)):
+    response.headers["Cache-Control"] = "private, no-store"
+    scope = project_execution_devices.scope_for(project_id, env_id, device)
+    await github_browserstack.expire(db[EXECUTIONS], scope)
+    row = await db[EXECUTIONS].find_one({**scope, "lifecycle": "queued", "lease_expires_at": {"$gt": utcnow()}},
+        {"execution_id": 1}, sort=[("queued_at", 1)])
+    return {"execution_id": row["execution_id"] if row else None}
+
+
+@router.post("/devices/{env_id}/executions/{execution_id}/claim")
+async def claim_device_execution(project_id: str, env_id: str, execution_id: RunId, response: Response,
+                                 device=Depends(paired_device)):
+    response.headers["Cache-Control"] = "private, no-store"
+    scope = project_execution_devices.scope_for(project_id, env_id, device)
+    return await github_browserstack.claim(db, db[EXECUTIONS], {**scope, "execution_id": execution_id},
+                                          device["id"], binding="device_dispatch")
+
+
+@router.post("/devices/{env_id}/executions/{execution_id}/session", status_code=204)
+async def register_device_session(project_id: str, env_id: str, execution_id: RunId, payload: BrowserSession,
+                                  device=Depends(paired_device)):
+    scope = project_execution_devices.scope_for(project_id, env_id, device)
+    await register_worker_session({**scope, "execution_id": execution_id, "execution_token": device["id"]}, payload)
+
+
+@router.get("/devices/{env_id}/executions/{execution_id}/active", status_code=204)
+async def check_device_execution(project_id: str, env_id: str, execution_id: RunId, device=Depends(paired_device)):
+    scope = project_execution_devices.scope_for(project_id, env_id, device)
+    if not await db[EXECUTIONS].find_one({**scope, "execution_id": execution_id, "execution_token": device["id"],
+            "lease_expires_at": {"$gt": utcnow()}, "lifecycle": "running"}, {"_id": 1}):
+        raise HTTPException(409, "Execution stopped.")
+
+
+@router.post("/devices/{env_id}/executions/{execution_id}/finish", status_code=204)
+async def finish_device_execution(project_id: str, env_id: str, execution_id: RunId, payload: GithubBrowserReport,
+                                  device=Depends(paired_device)):
+    scope = project_execution_devices.scope_for(project_id, env_id, device)
+    await github_browserstack.finish(db, db[EXECUTIONS], {**scope, "execution_id": execution_id},
+                                    device["id"], payload, binding="device_dispatch")
 
 
 async def snapshot_scope(project_id: str, execution_id: RunId, response: Response,
@@ -228,6 +278,8 @@ async def execution(project_id: str, execution_id: Annotated[str, Path(pattern=r
     response.headers["Cache-Control"] = "private, no-store"
     if project_automation_available():
         await github_browserstack.expire(db[EXECUTIONS], github_browserstack.scope_for(project_id, execution_id))
+        await github_browserstack.expire(db[EXECUTIONS], {"project_id": project_id, "execution_id": execution_id,
+                                                         "device_dispatch": {"$exists": True}})
     result = await TestResults(db).execution(project_id, execution_id)
     admin = bool(access and access[1].get("role") == "ADMIN")
     if result["manifest"].get("mode") == "automated":

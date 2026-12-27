@@ -37,11 +37,11 @@ class Stopped(Exception):
     pass
 
 
-async def close_remote(identity):
+async def close_remote(identity, *, credentials=None):
     if not isinstance(identity, str) or not SESSION.fullmatch(identity):
         return False
     try:
-        async with httpx.AsyncClient(auth=(settings.browserstack_username, settings.browserstack_access_key),
+        async with httpx.AsyncClient(auth=credentials or (settings.browserstack_username, settings.browserstack_access_key),
                 timeout=httpx.Timeout(3, read=5), verify=ssl.create_default_context(), trust_env=False) as client:
             response = await client.delete("https://hub-cloud.browserstack.com/wd/hub/session/" + identity)
             value = response.json().get("value")

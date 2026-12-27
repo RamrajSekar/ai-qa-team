@@ -138,7 +138,9 @@ class TestResults:
                 raise HTTPException(404, "Test execution not found in this project.")
             from app.services.automated_executions import summarize
             _, completed = summarize(execution)
-            manifest = {key: value for key, value in execution["manifest"].items() if key != "credential_id"}
+            manifest = {key: value for key, value in execution["manifest"].items() if key not in {
+                "credential_id", "device_id", "browserstack_account", "browserstack_connection_revision",
+            }}
             manifest["cases"] = [{key: value for key, value in case.items() if key != "plan"}
                                  for case in manifest["cases"]]
             runs = []

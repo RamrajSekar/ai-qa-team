@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 from app.db.connection import db
+from app.config import settings
 from fastapi import HTTPException
 from app.models.environment_model import ProjectEnvironment, ProjectEnvironmentResponse
 from app.services.story_service import get_next_sequence
@@ -43,6 +44,8 @@ def prepare_document(env, env_id, existing=None):
     document = env.model_dump(exclude={"env_id", "credentials", "clear_auth_token"})
     if "capture_failure_snapshot" not in env.model_fields_set:
         document["capture_failure_snapshot"] = existing.get("capture_failure_snapshot") is True
+    if "browserstack_connection" not in env.model_fields_set or not settings.project_automation_byo:
+        document["browserstack_connection"] = existing.get("browserstack_connection", "managed")
     document.update({"project_id": existing.get("project_id", env.project_id), "env_id": env_id,
                      "credentials": credentials, "auth_token": None, "auth_token_configured": bool(token),
                      "revision": existing.get("revision", 0) + 1})

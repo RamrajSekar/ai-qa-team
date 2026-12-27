@@ -4,6 +4,7 @@ import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import CredentialFields from "./CredentialFields";
+import ExecutionConnections from "./ExecutionConnections";
 import VariablesEditor from "./VariablesEditor";
 import { apiFetch } from "@/utils/api";
 import type { Environment, EnvironmentFormState } from "@/types/environment";
@@ -45,6 +46,7 @@ function EnvironmentEditor({ onClose, mode, projectId, env, onSaved }: ModalProp
     credentials: (initial?.credentials || []).map(credential => ({ ...credential, password: "" })),
     variables: initial?.variables || {},
     default_browser: initial?.default_browser || "chromium",
+    browserstack_connection: initial?.browserstack_connection || "managed",
     default_headed: initial?.default_headed || false,
     capture_failure_snapshot: initial?.capture_failure_snapshot || false,
     default_timeout_ms: initial?.default_timeout_ms || 10000,
@@ -124,7 +126,12 @@ function EnvironmentEditor({ onClose, mode, projectId, env, onSaved }: ModalProp
 
             {/* EXEC */}
             {activeTab === "Execution" && (
-              <TabExecution form={form} updateField={updateField} />
+              <div className="space-y-5">
+                <TabExecution form={form} updateField={updateField} />
+                <ExecutionConnections projectId={projectId} environmentId={initial?.env_id}
+                  connection={form.browserstack_connection}
+                  onConnectionChange={value => updateField("browserstack_connection", value)} />
+              </div>
             )}
           </AnimatePresence>
         </div>

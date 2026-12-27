@@ -3,10 +3,10 @@
 import { useEffect, useId, useState } from "react";
 import { apiFetch } from "@/utils/api";
 
-type Environment = { env_id: string; name: string; roles: string[]; browsers: string[]; default_headed?: boolean };
+type Environment = { env_id: string; name: string; roles: string[]; browsers: string[]; default_headed?: boolean;
+  browserstack_connection?: "managed" | "own"; device_online?: boolean };
 export type EnvironmentSelection = { environment_id: string; browser: string; credential_role: string | null };
 export const emptyEnvironmentSelection: EnvironmentSelection = { environment_id: "", browser: "", credential_role: null };
-const browserLabels: Record<string, string> = { local: "Local Chrome", browserstack: "BrowserStack" };
 
 export default function ExecutionEnvironmentFields({ projectId, value, onChange, disabled }: {
   projectId: string; value: EnvironmentSelection; onChange: (selection: EnvironmentSelection) => void; disabled: boolean;
@@ -16,7 +16,12 @@ export default function ExecutionEnvironmentFields({ projectId, value, onChange,
   const browserHelp = useId();
   const environment = environments?.find(item => item.env_id === value.environment_id);
   const browserStackUnavailable = environment && !environment.browsers.includes("browserstack");
-  const showBrowserHelp = environment && (value.browser === "local" || browserStackUnavailable);
+  const showBrowserHelp = environment && (value.browser === "local" || value.browser === "device" || browserStackUnavailable);
+  const browserLabels: Record<string, string> = {
+    local: "Local Chrome",
+    browserstack: environment?.browserstack_connection === "own" ? "Bring Your Own BrowserStack" : "Managed BrowserStack",
+    ...(environment?.device_online ? { device: "Bring Your Own Device" } : {}),
+  };
   useEffect(() => {
     const controller = new AbortController();
     apiFetch(`/projects/${encodeURIComponent(projectId)}/test-results/automation-environments`,
@@ -42,12 +47,13 @@ export default function ExecutionEnvironmentFields({ projectId, value, onChange,
       onChange={event => onChange({ ...value, browser: event.target.value })}>
       <option value="">{environment && !environment.browsers.length ? "No browser configured for this environment" : "Select a browser"}</option>
       {Object.entries(browserLabels).map(([key, label]) => <option key={key} value={key} disabled={!environment?.browsers.includes(key)}>
-        {key === "browserstack" && browserStackUnavailable ? "BrowserStack (unavailable)" : label}
+        {key === "browserstack" && browserStackUnavailable ? `${label} (unavailable)` : label}
       </option>)}
     </select></label>
     {showBrowserHelp && <div id={browserHelp} className="workspace-metadata">
       {value.browser === "local" && <p>{environment.default_headed ? "Chrome opens on the worker’s desktop." : "Chrome runs headless."}</p>}
-      {browserStackUnavailable && <p>BrowserStack is unavailable in this deployment. Ask your platform administrator about hosted execution.</p>}
+      {value.browser === "device" && <p>{environment.default_headed ? "Chrome opens on the paired device." : "Chrome runs headless on the paired device."}</p>}
+      {browserStackUnavailable && <p>Check the BrowserStack connection under Environment Setup → Execution.</p>}
     </div>}
     <label>Credential role<select aria-label="Credential role" value={value.credential_role || ""} disabled={disabled || !environment}
       onChange={event => onChange({ ...value, credential_role: event.target.value || null })}>

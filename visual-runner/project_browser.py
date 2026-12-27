@@ -312,6 +312,8 @@ def main():
                         f"http://127.0.0.1:{proxy.server_address[1]}", payload.get("headed") is True, Path(workspace),
                         lambda: None, telemetry=metrics.update, verbose=False)
                     try:
+                        if payload.get("report_local_session"):
+                            emit({"event": "session", "id": browser.session})
                         execute(browser, payload, outcomes, step_reasons)
                         if monotonic() - started < SNAPSHOT_START_LIMIT_SECONDS:
                             snapshot = failure_snapshot(browser, payload, outcomes)

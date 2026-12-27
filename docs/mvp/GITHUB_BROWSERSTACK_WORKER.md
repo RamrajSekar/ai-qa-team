@@ -35,7 +35,39 @@ does not replay the case. If browser cleanup is unknown, reconcile the session
 before releasing capacity, using the existing project worker reconciliation
 command with access to the same deployment and managed BrowserStack account.
 
-Customer-owned BrowserStack accounts can later use account-admin-managed
-connections, selected by reference in Project Environment Setup. Provider
-credentials should be stored separately from the environment's application
-login. Existing internal runs use the managed provider.
+## Environment Setup execution options
+
+Enable `PROJECT_AUTOMATION_BYO=true` on the API test deployment to qualify
+these options. Keep the existing automation flags enabled.
+
+- **Managed BrowserStack** uses the workflow's configured provider account.
+- **Bring Your Own BrowserStack** uses an encrypted account connection created
+  by an account owner or admin with access to the project. In Environment Setup,
+  open **Execution**, choose **Bring Your Own BrowserStack**, enter the provider
+  username and access key, click **Connect BrowserStack**, and save the
+  environment. The option uses the same hosted workflow. The connection
+  is shared within the account, separate from application logins. Replacing or
+  disconnecting it blocks existing manifests that pin the old connection.
+- **Bring Your Own Device** uses a paired Windows computer or VM. From the
+  saved environment's **Execution** tab, generate and copy a pairing token.
+  Run the device worker in an interactive Windows session using Python 3.12,
+  the isolated runner requirements and a matched Chrome for Testing and
+  ChromeDriver installation. Enter the token at its hidden prompt.
+
+```powershell
+Set-Location visual-runner
+python -m project_device_worker --api <api-base-url> --project <project-id> --environment <environment-id> --chrome <chrome.exe> --driver <chromedriver.exe>
+```
+
+Once Device status is online, the same project admin who paired it can
+select **Bring Your Own Device** in Test Execution. The device credential is
+valid for up to 30 days or until revoked. The single paired device is scoped to
+its project and environment and uses no database credentials. Keep the worker
+open for runs. This pilot has no installer or automatic startup.
+
+Qualify both paths with one approved case each before rollout. Use a separate
+BrowserStack test account, confirm it owns the remote session, and verify that
+replacing its connection blocks a queued run. Verify device launch and cleanup
+on interactive Windows, then check that revocation cuts off access and that an
+offline device cannot start runs. Customer-owned BrowserStack and the paired
+device are each limited to one approved case per execution during the pilot.

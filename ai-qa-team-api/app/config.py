@@ -208,6 +208,7 @@ class Settings(BaseSettings):
     orangehrm_browserstack_proxy: str | None = None
     project_automation_browserstack_enabled: bool = False
     github_browserstack: bool = False
+    project_automation_byo: bool = False
     github_browserstack_project: str | None = None
     github_browserstack_repository_id: int | None = None
     github_browserstack_app_id: str | None = None

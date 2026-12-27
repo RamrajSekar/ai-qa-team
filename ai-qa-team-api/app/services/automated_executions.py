@@ -14,7 +14,7 @@ from app.config import settings
 from app.models.approved_visual_run import Contract
 from app.models.test_result import ManualExecutionInput, SelectedCase
 from app.services.approved_visual_run import digest
-from app.services import github_browserstack
+from app.services import browserstack_connections, github_browserstack, project_execution_devices
 from app.services.project_browser_plan import POLICY, compile_case, require_available, target_host
 from app.services.test_results import TestResults
 
@@ -26,7 +26,7 @@ TERMINAL = {"passed", "failed", "blocked", "needs_review", "cancelled"}
 class AutomationReadinessInput(Contract):
     cases: list[SelectedCase] = Field(min_length=1, max_length=10)
     environment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
-    browser: Literal["local", "browserstack"]
+    browser: Literal["local", "browserstack", "device"]
     credential_role: str | None = Field(default=None, min_length=1, max_length=100)
 
 
@@ -37,7 +37,7 @@ class AutomatedExecutionInput(AutomationReadinessInput, ManualExecutionInput):
 class ExecutionModeInput(Contract):
     mode: Literal["manual", "automated"]
     environment_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
-    browser: Literal["local", "browserstack"] | None = None
+    browser: Literal["local", "browserstack", "device"] | None = None
     credential_role: str | None = Field(default=None, min_length=1, max_length=100)
 
     @model_validator(mode="after")
@@ -58,6 +58,8 @@ def utcnow():
 def browser_offered(browser, project=None):
     if browser == "local":
         return True
+    if browser == "device":
+        return settings.project_automation_byo
     if settings.github_browserstack:
         return github_browserstack.configured(project)
     return settings.project_automation_browserstack_enabled
@@ -90,8 +92,10 @@ class AutomatedExecutions:
         require_available()
         rows = await self.db["environments"].find(
             {"project_id": project}, {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "default_headed": 1,
-                                    "credentials.role": 1, "credentials.password_configured": 1},
+                                    "credentials.role": 1, "credentials.password_configured": 1, "browserstack_connection": 1,
+                                    "execution_device.last_seen": 1, "execution_device.expires_at": 1},
         ).limit(100).to_list(100)
+        account = await browserstack_connections.project_account(self.db, project) if settings.project_automation_byo else None
         choices = []
         for row in rows:
             try:
@@ -100,10 +104,18 @@ class AutomatedExecutions:
                 continue
             if not row.get("env_id"):
                 continue
+            connection = row.get("browserstack_connection", "managed")
+            browsers = ["local"]
+            if browser_offered("browserstack", project) and (connection == "managed" or
+                    (github_browserstack.configured(project) and (account or {}).get("browserstack_connection"))):
+                browsers.append("browserstack")
+            device_online = settings.project_automation_byo and project_execution_devices.online(row.get("execution_device"), utcnow())
+            if device_online:
+                browsers.append("device")
             choices.append({"env_id": row["env_id"], "name": row.get("name") or row.get("env_type") or row["env_id"],
                 "default_headed": row.get("default_headed") is True,
                 "roles": [item["role"] for item in row.get("credentials", []) if item.get("password_configured")],
-                "browsers": [browser for browser in ("local", "browserstack") if browser_offered(browser, project)]})
+                "browserstack_connection": connection, "device_online": bool(device_online), "browsers": browsers})
         return choices
 
     async def create(self, project, actor, payload):
@@ -153,7 +165,8 @@ class AutomatedExecutions:
             raise HTTPException(422, "Select each case once.")
         env = await self.db["environments"].find_one({"project_id": project, "env_id": payload.environment_id},
             {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "revision": 1, "default_headed": 1,
-             "capture_failure_snapshot": 1,
+             "capture_failure_snapshot": 1, "browserstack_connection": 1, "execution_device.id": 1,
+             "execution_device.last_seen": 1, "execution_device.expires_at": 1,
              "credentials.role": 1, "credentials.password_configured": 1, "credentials.credential_id": 1})
         if not env:
             raise HTTPException(404, "Environment not found in this project.")
@@ -161,8 +174,20 @@ class AutomatedExecutions:
         host = target_host(url)
         if not browser_offered(payload.browser, project):
             raise HTTPException(409, "The selected browser is unavailable for this environment.")
-        if payload.browser == "browserstack" and settings.github_browserstack and len(payload.cases) != 1:
-            raise HTTPException(422, "Select one approved case for a hosted BrowserStack execution.")
+        if (payload.browser == "device" or (payload.browser == "browserstack" and settings.github_browserstack)) and len(payload.cases) != 1:
+            raise HTTPException(422, "Select one approved case for this execution option.")
+        source = {}
+        if payload.browser == "device":
+            device = env.get("execution_device")
+            if not project_execution_devices.online(device, utcnow()):
+                raise HTTPException(409, "Start the paired device before creating this execution.")
+            source["device_id"] = device["id"]
+        if payload.browser == "browserstack" and env.get("browserstack_connection") == "own":
+            if not github_browserstack.configured(project):
+                raise HTTPException(409, "Customer-owned BrowserStack requires hosted automation.")
+            account, connection = await browserstack_connections.current_connection(self.db, project)
+            source.update(browserstack_connection="own", browserstack_account=account["_id"],
+                          browserstack_connection_revision=connection["revision"])
         credential = next((item for item in env.get("credentials", []) if item.get("role") == payload.credential_role
                            and item.get("password_configured") and item.get("credential_id")), None)
         if payload.credential_role and not credential:
@@ -175,10 +200,10 @@ class AutomatedExecutions:
             plan, issues = compile_case(version["case"], url, host, payload.credential_role)
             cases.append({"testcase_id": selected.testcase_id, "specification": self.design.specification(version), "plan": plan,
                           "issues": issues})
-        selection = {"browser": payload.browser, "credential_id": credential["credential_id"] if credential else None,
+        selection = {**source, "browser": payload.browser, "credential_id": credential["credential_id"] if credential else None,
                     "credential_role": payload.credential_role, "environment": {"host": host, **{key: env.get(key) for key in
                         ("env_id", "name", "env_type", "base_url", "revision")}}}
-        selection["environment"]["headed"] = payload.browser == "local" and env.get("default_headed") is True
+        selection["environment"]["headed"] = payload.browser in {"local", "device"} and env.get("default_headed") is True
         selection["environment"]["capture_failure_snapshot"] = payload.browser == "local" and env.get("capture_failure_snapshot") is True
         return selection, cases
 
@@ -241,6 +266,18 @@ class AutomatedExecutions:
                 if len(row["case_runs"]) != 1:
                     raise HTTPException(422, "Select one approved case for a hosted BrowserStack execution.")
                 fields.update(github_dispatch=True, lease_expires_at=utcnow() + timedelta(minutes=8))
+            if row and row["manifest"]["browser"] == "device":
+                manifest = row["manifest"]
+                env = await self.db["environments"].find_one(
+                    {"project_id": project, "env_id": manifest["environment"]["env_id"],
+                     "revision": manifest["environment"]["revision"]}, {"execution_device": 1})
+                device = (env or {}).get("execution_device")
+                if (not settings.project_automation_byo or not project_execution_devices.online(device, utcnow())
+                        or device["id"] != manifest["device_id"] or device["owner"] != actor):
+                    raise HTTPException(409, "This execution needs an online device paired by your user.")
+                fields.update(device_dispatch=device["id"], lease_expires_at=utcnow() + timedelta(minutes=3))
+            if row and row["manifest"].get("browserstack_connection") == "own" and not hosted:
+                raise HTTPException(409, "Customer-owned BrowserStack requires hosted automation.")
             states = (("not_started", fields),)
         else:
             states = (

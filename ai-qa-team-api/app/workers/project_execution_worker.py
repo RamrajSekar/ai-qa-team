@@ -33,7 +33,7 @@ def pending_outcomes(rows, verdict, reason):
     return [case if case["verdict"] else {"verdict": verdict, "checks": {}, "reason": reason} for case in rows]
 
 
-async def private_payload(db, row, case, *, github_hosted=False):
+async def private_payload(db, row, case, *, external_worker=False):
     project = row["project_id"]
     manifest = row["manifest"]
     if not hmac.compare_digest(row["manifest_digest"], digest([project, manifest], settings.jwt_secret_key.encode())):
@@ -50,13 +50,13 @@ async def private_payload(db, row, case, *, github_hosted=False):
     url = saved["base_url"]
     host = target_host(url)
     browser = manifest["browser"]
-    browser_configured = browser == "browserstack" if github_hosted else worker_browser_configured(browser)
+    browser_configured = browser in {"browserstack", "device"} if external_worker else worker_browser_configured(browser)
     if not browser_configured:
         raise HTTPException(409, "The browser is unavailable for this environment.")
     plan, issues = compile_case(version["case"], url, host, manifest["credential_role"])
     if issues or plan != case["plan"]:
         raise HTTPException(409, "Review the case before running automation.")
-    payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": browser}
+    payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": "local" if browser == "device" else browser}
     if any(step["action"]["kind"] == "sign_in" for step in plan["steps"]):
         role = manifest["credential_role"]
         credential = next((item for item in env.get("credentials", []) if item.get("role") == role
@@ -68,7 +68,13 @@ async def private_payload(db, row, case, *, github_hosted=False):
     if browser == "local":
         payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver, headed=saved.get("headed") is True)
         payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
-    elif not github_hosted:
+    elif browser == "device":
+        payload["headed"] = saved.get("headed") is True
+        payload["report_local_session"] = True
+    elif external_worker and manifest.get("browserstack_connection") == "own":
+        from app.services.browserstack_connections import provider_credentials
+        payload["provider"] = await provider_credentials(db, project, manifest["browserstack_connection_revision"])
+    elif not external_worker:
         payload["provider"] = {"username": settings.browserstack_username, "access_key": settings.browserstack_access_key,
                                "tunnel_binary": settings.browserstack_local_binary}
     return payload
@@ -88,8 +94,19 @@ class ProjectExecutionWorker:
             "manifest.browser": "browserstack", "lifecycle": {"$in": ["cancelled", "completed"]}})
         if not row or not row.get("remote_session_id") or not row.get("execution_token"):
             return False
-        lease = {"_id": SLOT, "run_id": execution_id, "token": row["execution_token"]}
-        if not await self.slots.find_one(lease) or not await close_remote(row["remote_session_id"]):
+        from app.services.github_browserstack import slot_for
+
+        lease = {"_id": slot_for(row), "run_id": execution_id, "token": row["execution_token"]}
+        if not await self.slots.find_one(lease):
+            return False
+        if row["manifest"].get("browserstack_connection") == "own":
+            from app.services.browserstack_connections import provider_credentials
+
+            provider = await provider_credentials(self.db, row["project_id"], row["manifest"]["browserstack_connection_revision"])
+            closed = await close_remote(row["remote_session_id"], credentials=(provider["username"], provider["access_key"]))
+        else:
+            closed = await close_remote(row["remote_session_id"])
+        if not closed:
             return False
         await self.slots.delete_one(lease)
         return True
@@ -98,7 +115,7 @@ class ProjectExecutionWorker:
         require_available()
         now = utcnow()
         stale = await self.rows.find_one({"schema_version": POLICY, "lifecycle": {"$in": ["running", "cancelling"]},
-                                          "github_dispatch": {"$exists": False},
+                                          "github_dispatch": {"$exists": False}, "device_dispatch": {"$exists": False},
                                           "lease_expires_at": {"$lte": now}})
         if stale:
             scope = {"_id": stale["_id"], "execution_token": stale["execution_token"], "lifecycle": stale["lifecycle"]}

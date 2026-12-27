@@ -11,17 +11,22 @@ from urllib.parse import urlsplit
 import httpx
 
 
+def project_endpoint(api, project):
+    api = api.rstrip("/")
+    base = urlsplit(api)
+    if (base.scheme != "https" or not base.hostname or base.username or base.query or base.fragment
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", project)):
+        raise ValueError("Invalid worker configuration")
+    return f"{api}/projects/{project}/test-results"
+
+
 class Worker:
     def __init__(self):
-        api = os.environ["AIQA_API_URL"].rstrip("/")
-        base = urlsplit(api)
-        project = os.environ["AIQA_PROJECT"]
+        root = project_endpoint(os.environ["AIQA_API_URL"], os.environ["AIQA_PROJECT"])
         execution = os.environ["AIQA_EXECUTION"]
-        if (base.scheme != "https" or not base.hostname or base.username or base.query or base.fragment
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", project)
-                or not re.fullmatch(r"[a-f0-9]{32}", execution)):
+        if not re.fullmatch(r"[a-f0-9]{32}", execution):
             raise ValueError("Invalid worker configuration")
-        self.endpoint = f"{api}/projects/{project}/test-results/executions/{execution}/github"
+        self.endpoint = f"{root}/executions/{execution}/github"
         self.token = ""
         self.refresh_at = 0
 
@@ -46,13 +51,17 @@ class Worker:
                     return reply.json()
                 await asyncio.sleep(3)
 
+    def configure_browser(self, payload):
+        provider = payload.get("provider") or {"username": os.environ["BROWSERSTACK_USERNAME"],
+                                              "access_key": os.environ["BROWSERSTACK_ACCESS_KEY"]}
+        payload["provider"] = {**provider, "tunnel_binary": os.environ["AIQA_BROWSERSTACK_BINARY"]}
+
     async def execute(self, client, payload):
         active = await self.request(client, "active", get=True)
         if active.status_code == 409:
             return {"checks": {}, "step_reasons": {}, "cleanup": True}
         active.raise_for_status()
-        payload["provider"] = {"username": os.environ["BROWSERSTACK_USERNAME"],
-            "access_key": os.environ["BROWSERSTACK_ACCESS_KEY"], "tunnel_binary": os.environ["AIQA_BROWSERSTACK_BINARY"]}
+        self.configure_browser(payload)
         env = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
         }}
@@ -89,14 +98,17 @@ class Worker:
     async def run(self):
         async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
             payload = await self.claim(client)
-            try:
-                async with asyncio.timeout(90):
-                    report = await self.execute(client, payload)
-            except Exception:
-                report = {"checks": {}, "step_reasons": {}, "cleanup": False}
-            (await self.request(client, "finish", payload=report)).raise_for_status()
-            if not report["cleanup"]:
-                raise RuntimeError("Browser cleanup was not confirmed")
+            await self.run_claimed(client, payload)
+
+    async def run_claimed(self, client, payload):
+        try:
+            async with asyncio.timeout(90):
+                report = await self.execute(client, payload)
+        except Exception:
+            report = {"checks": {}, "step_reasons": {}, "cleanup": False}
+        (await self.request(client, "finish", payload=report)).raise_for_status()
+        if not report["cleanup"]:
+            raise RuntimeError("Browser cleanup was not confirmed")
 
 
 if __name__ == "__main__":
