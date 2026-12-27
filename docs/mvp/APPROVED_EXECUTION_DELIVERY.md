@@ -92,20 +92,23 @@ doubles. A live credentialed run on either provider remains unverified.
 
 ### Project Test Execution
 
-In development, set `FEATURES__PROJECT_AUTOMATION=true` alongside
+In the pilot deployment, set `FEATURES__PROJECT_AUTOMATION=true` alongside
 `FEATURES__TEST_GENERATION` and `FEATURES__MANUAL_TEST_RESULTS` on the API and
-worker. In **Create Test Execution**, select **Manual** or **Automated**.
+worker. Keep the actual deployment's `APP_ENV`. In **Create Test Execution**,
+select **Manual** or **Automated**.
 Automated executions pin the saved environment URL and revision, selected
 credential role, browser, and approved versions of up to ten cases. Start the
 run from its detail page. **Change mode** is available before an execution is
 queued or a result or snapshot is saved.
 
-Start `python -m app.workers.project_execution_worker` from the development API
-directory against the development MongoDB. Local Chrome runs on that worker
-machine using its matched browser and driver and a restricted HTTPS proxy.
-For BrowserStack, configure the provider credentials and
-`PROJECT_AUTOMATION_BROWSERSTACK_PROXIES` as a JSON object mapping exact
-environment hostnames to qualified HTTP CONNECT proxies. Verify each proxy's
+Start `python -m app.workers.project_execution_worker` from the API directory
+on the designated worker machine using the same deployment's MongoDB and
+signing and encryption keys. Local Chrome uses the matched browser and driver
+on that machine and a restricted HTTPS proxy. A local run can queue before the
+worker connects. The hosted UI does not start a native worker on the tester's
+computer. For BrowserStack, configure provider credentials on the worker and
+the same `PROJECT_AUTOMATION_BROWSERSTACK_PROXIES` map on the API and worker,
+with exact environment hostnames mapped to qualified HTTP CONNECT proxies. Verify each proxy's
 destination rules and provider log masking with synthetic data before it is
 made available. The picker lists browsers configured for the selected environment.
 

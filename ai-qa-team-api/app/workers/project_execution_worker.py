@@ -1,4 +1,4 @@
-"""Development worker for project-defined browser test executions."""
+"""Explicitly started worker for project-defined browser test executions."""
 import asyncio
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -13,7 +13,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.config import settings
 from app.services.approved_visual_run import digest
-from app.services.automated_executions import EXECUTIONS, browser_configured, utcnow
+from app.services.automated_executions import EXECUTIONS, utcnow, worker_browser_configured
 from app.services.project_browser_plan import POLICY, compile_case, require_available, target_host
 from app.services.secrets.environment_secrets import read_secrets
 from app.services.test_results import TestResults
@@ -50,7 +50,7 @@ async def private_payload(db, row, case):
     url = saved["base_url"]
     host = target_host(url)
     browser = manifest["browser"]
-    if not browser_configured(browser, host):
+    if not worker_browser_configured(browser, host):
         raise HTTPException(409, "The browser is unavailable for this environment.")
     plan, issues = compile_case(version["case"], url, host, manifest["credential_role"])
     if issues or plan != case["plan"]:
@@ -102,8 +102,15 @@ class ProjectExecutionWorker:
             await self.rows.update_one(scope, {"$set": {"lifecycle": "completed",
                 "case_runs": pending_outcomes(stale["case_runs"], "needs_review", "Worker interrupted. Verify browser cleanup.")}})
         for browser, slot_id in (("local", "orangehrm-pilot-local-v1"), ("browserstack", SLOT)):
-            row = await self.rows.find_one({"schema_version": POLICY, "lifecycle": "queued", "manifest.browser": browser},
-                                           sort=[("queued_at", 1), ("_id", 1)])
+            if not worker_browser_configured(browser):
+                continue
+            filters = {"schema_version": POLICY, "lifecycle": "queued", "manifest.browser": browser}
+            if browser == "browserstack":
+                filters["$or"] = [
+                    {"manifest.environment.host": {"$in": list(settings.project_automation_browserstack_proxies)}},
+                    {"manifest.environment.host": {"$exists": False}},
+                ]
+            row = await self.rows.find_one(filters, sort=[("queued_at", 1), ("_id", 1)])
             if row and await self.run_case(row, slot_id, now):
                 return True
         return False

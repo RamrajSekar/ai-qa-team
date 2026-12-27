@@ -121,6 +121,33 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
         execution_id = created.json()["execution_id"]
         self.assertEqual((await self.record(execution_id=execution_id, environment_id=None)).status_code, 201)
         self.assertTrue(self.db["manual_test_executions"].docs[0]["mode_locked"])
+
+    async def test_production_api_can_queue_local_without_local_binaries(self):
+        self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2)
+        version = {"version_id": self.version["version_id"], "content_digest": "approved-digest", "case": {
+            "title": "Open the login form",
+            "procedure": [{"instruction": "Open the environment URL", "expected": "The login form is visible"}],
+        }}
+        with (patch.object(routes, "require_project_admin", routes.require_project_member),
+              patch.object(settings, "app_env", "production"), patch.object(settings.features, "project_automation", False),
+              patch.object(settings, "visual_runner_python", None), patch.object(settings, "visual_runner_chrome", None),
+              patch.object(settings, "visual_runner_driver", None),
+              patch.object(settings, "project_automation_browserstack_proxies", {}),
+              patch.object(TestResults, "eligible", return_value=(version, None))):
+            environments = self.base + "/automation-environments"
+            self.assertEqual((await self.client.get(environments)).status_code, 403)
+            settings.features.project_automation = True
+            self.assertEqual((await self.client.get(environments)).json()[0]["browsers"], ["local"])
+            request = {"title": "Release check", "release_cycle": "Cycle 1", "environment_id": "E1",
+                       "browser": "local", "idempotency_key": "b" * 32,
+                       "cases": [{"testcase_id": "TC1", "version_id": version["version_id"]}]}
+            created = await self.client.post(self.base + "/executions/automated", json=request)
+            self.assertEqual(created.status_code, 201, created.text)
+            execution = self.base + "/executions/" + created.json()["execution_id"]
+            detail = (await self.client.get(execution)).json()
+            result = await self.client.post(execution + "/start", json={"manifest_digest": detail["manifest_digest"]})
+            self.assertEqual(result.status_code, 202, result.text)
+            self.assertEqual(result.json()["lifecycle"], "queued")
     async def test_results_are_append_only_and_do_not_edit_specification(self):
         before=deepcopy(self.db['test_design_documents'].docs)
         self.assertEqual((await self.record()).status_code,201)
