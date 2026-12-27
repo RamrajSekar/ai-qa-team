@@ -12,11 +12,16 @@ from robot.api import TestSuite
 from robot.api.deco import keyword, library
 
 from lab.webdriver import DirectWebDriver
-from orangehrm_pilot import ELEMENT_KEY, HostedChrome, OrangeHRMProxy, PilotProxy, element, until
+from orangehrm_pilot import ELEMENT_KEY, LOGIN, HostedChrome, OrangeHRMProxy, PilotProxy, element, until
 from workflow_preflight import emit
 
 
 CONTEXT = None
+SIGN_IN_CHECK_SECONDS = 15
+
+
+class SignInSubmitUnconfirmed(RuntimeError):
+    pass
 
 
 class ProjectHostedChrome(HostedChrome):
@@ -27,12 +32,13 @@ class ProjectHostedChrome(HostedChrome):
 
 
 class BrowserCase:
-    def __init__(self, browser, payload, outcomes):
+    def __init__(self, browser, payload, outcomes, step_reasons):
         self.browser = browser
         self.url = payload["url"]
         self.host = payload["host"]
         self.payload = payload
         self.outcomes = outcomes
+        self.step_reasons = step_reasons
 
     def same_origin(self, url):
         actual = urlsplit(url)
@@ -92,25 +98,62 @@ class BrowserCase:
                 or browser.command("GET", controls[2] + "/attribute/formaction")
                 or browser.command("GET", controls[2] + "/attribute/formmethod")):
             raise RuntimeError("Approved submit control changed")
-        browser.command("POST", controls[2] + "/click", {})
+        try:
+            browser.command("POST", controls[2] + "/click", {})
+        except Exception:
+            raise SignInSubmitUnconfirmed() from None
+
+    def observe(self, rule):
+        self.origin_check()
+        if rule["kind"] == "title":
+            return self.browser.command("GET", "title") == rule["value"]
+        if rule["kind"] == "heading":
+            return bool(self.named("h1,h2,h3,h4,h5,h6,[role='heading']", rule["value"]))
+        if rule["kind"] == "login_form":
+            return bool(element(self.browser, "form input[type='password']"))
+        raise ValueError("Unknown browser assertion")
 
     def check(self, rule):
-        kind = rule["kind"]
-
-        def observe():
-            self.origin_check()
-            if kind == "title":
-                return self.browser.command("GET", "title") == rule["value"]
-            if kind == "heading":
-                return bool(self.named("h1,h2,h3,h4,h5,h6,[role='heading']", rule["value"]))
-            if kind == "login_form":
-                return bool(element(self.browser, "form input[type='password']"))
-            raise ValueError("Unknown browser assertion")
-
-        if until(observe):
+        if until(lambda: self.observe(rule)):
             return "passed"
         # A missing/ambiguous element is inconclusive. A readable contradictory title is a failure.
-        return "failed" if kind == "title" and self.browser.command("GET", "title") else "needs_review"
+        return "failed" if rule["kind"] == "title" and self.browser.command("GET", "title") else "needs_review"
+
+    def sign_in_and_check(self, index, rule):
+        identity = f"step:{index}"
+        try:
+            self.sign_in()
+        except SignInSubmitUnconfirmed:
+            outcome, reason = "needs_review", "sign_in_submit_unconfirmed"
+        except Exception:
+            outcome, reason = "needs_review", "sign_in_before_submit"
+        else:
+            def observe_outcome():
+                if self.observe(rule):
+                    return "passed"
+                if self.url == LOGIN and self.browser.command("GET", "url") == LOGIN:
+                    alert = element(self.browser, ".oxd-alert-content-text")
+                    if alert and self.browser.command("GET", alert + "/text").strip() == "Invalid credentials":
+                        return "failed"
+                return None
+
+            try:
+                outcome = until(observe_outcome, seconds=SIGN_IN_CHECK_SECONDS)
+            except Exception:
+                outcome, reason = "needs_review", "sign_in_check_unavailable"
+            else:
+                if outcome == "passed":
+                    self.outcomes[identity] = outcome
+                    return
+                if outcome == "failed":
+                    reason = "sign_in_rejected"
+                else:
+                    outcome = "needs_review"
+                    reason = "dashboard_timeout" if rule == {"kind": "heading", "value": "Dashboard"} else "sign_in_check_timeout"
+
+        self.outcomes[identity] = outcome
+        self.step_reasons[identity] = reason
+        raise RuntimeError("Approved sign-in could not be verified")
 
     def step(self, index):
         operation = self.payload["plan"]["steps"][index]["action"]
@@ -118,7 +161,8 @@ class BrowserCase:
         if index == 0 or kind == "open":
             self.open()
         if kind == "sign_in":
-            self.sign_in()
+            self.sign_in_and_check(index, self.payload["plan"]["steps"][index]["check"])
+            return
         elif kind == "click":
             self.origin_check()
             control = until(lambda: self.named("button,a,input[type='submit'],[role='button']", operation["value"], clickable=True))
@@ -149,9 +193,9 @@ class ProjectBrowserLibrary:
         CONTEXT.assert_result("assertion", index, CONTEXT.payload["plan"]["assertions"][index])
 
 
-def execute(browser, payload, outcomes):
+def execute(browser, payload, outcomes, step_reasons=None):
     global CONTEXT
-    CONTEXT = BrowserCase(browser, payload, outcomes)
+    CONTEXT = BrowserCase(browser, payload, outcomes, {} if step_reasons is None else step_reasons)
     sys.modules["project_browser"] = sys.modules[__name__]
     suite = TestSuite("Approved project test case")
     suite.resource.imports.library("project_browser.ProjectBrowserLibrary")
@@ -168,6 +212,7 @@ def execute(browser, payload, outcomes):
 
 def main():
     outcomes = {}
+    step_reasons = {}
     cleanup = False
     try:
         raw = sys.stdin.buffer.readline(60001)
@@ -185,7 +230,7 @@ def main():
             browser = ProjectHostedChrome(payload["provider"])
             try:
                 browser.open()
-                execute(browser, payload, outcomes)
+                execute(browser, payload, outcomes, step_reasons)
             finally:
                 browser.close()
                 cleanup = browser.cleanup_confirmed
@@ -199,7 +244,7 @@ def main():
                         f"http://127.0.0.1:{proxy.server_address[1]}", False, Path(workspace),
                         lambda: None, telemetry=metrics.update, verbose=False)
                     try:
-                        execute(browser, payload, outcomes)
+                        execute(browser, payload, outcomes, step_reasons)
                     finally:
                         browser.close()
                 finally:
@@ -212,7 +257,7 @@ def main():
             if outcome == "not_run":
                 outcomes[identity] = "needs_review"
                 break
-    emit({"event": "result", "checks": outcomes, "cleanup": cleanup})
+    emit({"event": "result", "checks": outcomes, "cleanup": cleanup, "step_reasons": step_reasons})
 
 
 if __name__ == "__main__":

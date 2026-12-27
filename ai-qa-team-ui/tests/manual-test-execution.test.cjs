@@ -3,7 +3,7 @@ const {test,before,after}=require('node:test');const assert=require('node:assert
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');const {mkdirSync}=require('node:fs');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3123';let browser;
 before(async()=>{browser=await chromium.launch({channel:'msedge',headless:true});});after(async()=>browser?.close());
-async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="failed",automation=false,openExecution=false,projectAutomation=false}={}){
+async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="failed",automation=false,openExecution=false,projectAutomation=false,splitReadiness=false}={}){
  const context=await browser.newContext({colorScheme:"light"});t.after(()=>context.close());await context.addCookies([{name:'access_token',value:'synthetic-only',url:base}]);
  const cases=[{testcase_id:'TC1',project_id:'P1',scenario_id:'SC1',title:'Save a draft',status:'draft',created_by:'fixture@example.test',steps:[{action:'Click Save',expected:'Draft saved'}]},{testcase_id:'TC2',project_id:'P1',scenario_id:'SC1',title:'Reject missing name',status:'draft',steps:[{action:'Save blank',expected:'Name required'}]}];
  const procedure=[{instruction:'Click Save',expected:'Draft saved'}];
@@ -31,10 +31,14 @@ async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="fa
   if(path==='/projects/P1/test-results')json=Object.fromEntries(cases.map(row=>[row.testcase_id,{design_status:inReview&&row.testcase_id==='TC2'?'in_review':'approved',approved_version_id:approved(row.testcase_id).version_id,manual:results.filter(x=>x.testcase_id===row.testcase_id).at(-1)||null,automated:null}]));
   if(path==='/scenarios/project-list')json=[{scenario_id:'SC1',story_id:'ST1',title:'Draft coverage',steps:[],approved:true,created_by:'fixture@example.test'}];
   if(path==='/projects/P1/test-results/executions'){
+   if(req.method()==='POST' && splitReadiness) return route.fulfill({headers,json:{execution_id:'f'.repeat(32)}});
    if(req.method()==='POST'){const body=req.postDataJSON();assert.equal(body.release_cycle,'Release 2 / Cycle A');assert.equal(body.cases.length,2);assert.equal(body.mode,undefined);manifest={title:body.title,release_cycle:body.release_cycle,mode:'manual',environment:null,cases:body.cases.map(item=>({testcase_id:item.testcase_id,specification:{version_id:item.version_id,case:approved(item.testcase_id).case}}))};json={execution_id:'e'.repeat(32)};}
    else json={records:manifest?[{execution_id:'e'.repeat(32),title:manifest.title,release_cycle:manifest.release_cycle,case_count:2,completed_count:results.length,lifecycle:results.length===2?'completed':results.length?'in_progress':'not_started',result_counts:{passed:results.filter(r=>r.verdict==='passed').length,failed:results.filter(r=>r.verdict==='failed').length,not_run:2-results.length},created_at:'2026-11-13T12:00:00Z'}]:[],has_more:false};
   }
   if(path==='/projects/P1/test-results/automation-environments') json=[qaEnvironment];
+  if(path==='/projects/P1/test-results/automation-readiness' && req.method()==='POST'){
+   json={cases:req.postDataJSON().cases.map(item=>({...item,issues:splitReadiness && item.testcase_id==='TC2'?['Step 2: action is unsupported.']:[]}))};
+  }
   if(path==='/projects/P1/test-results/executions/automated' && req.method()==='POST'){
    const body=req.postDataJSON();
    manifest={title:body.title,release_cycle:body.release_cycle,mode:'automated',browser:body.browser,environment:qaEnvironment,
@@ -79,8 +83,9 @@ test('select mode at creation, change it on the same saved execution, and lock i
  await mode.selectOption('automated');
  await page.getByLabel('Project environment',{exact:true}).selectOption('E1');
  await page.getByLabel('Browser',{exact:true}).selectOption('browserstack');
+ await page.getByRole('button',{name:'Check automation readiness'}).click();
  await page.getByRole('button',{name:'Create automated execution',exact:true}).click();
- await page.getByText('Automated · BrowserStack · 0/2 cases evaluated',{exact:true}).waitFor();
+ await page.getByText('Automated · BrowserStack · 0/2 cases with step results',{exact:true}).waitFor();
  const executionUrl=page.url();
  await page.getByRole('button',{name:'Change mode',exact:true}).click();
  await page.getByRole('button',{name:'Save mode',exact:true}).click();
@@ -90,11 +95,38 @@ test('select mode at creation, change it on the same saved execution, and lock i
  await page.getByLabel('Project environment',{exact:true}).selectOption('E1');
  await page.getByLabel('Browser',{exact:true}).selectOption('local');
  await page.getByRole('button',{name:'Save mode',exact:true}).click();
- await page.getByText('Automated · Local Chrome · 0/2 cases evaluated',{exact:true}).waitFor();
+ await page.getByText('Automated · Local Chrome · 0/2 cases with step results',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Run automation',exact:true}).click();
- await page.getByText('Automated · Local Chrome · 2/2 cases evaluated',{exact:true}).waitFor();
+ await page.getByText('Automated · Local Chrome · 2/2 cases with step results',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Change mode',exact:true}).count(),0);
  assert.deepEqual(calls.filter(call=>call.method==='PATCH'&&call.path.endsWith('/mode')).map(call=>call.body.mode),['manual','automated']);
+});
+
+test('readiness separates ready and manual cases before creating either execution',async t=>{
+ const {page,calls}=await fixture(t,{projectAutomation:true,splitReadiness:true});
+ await page.goto(base+'/projects/P1/testcases');
+ await page.getByLabel('Select TC1',{exact:true}).check();
+ await page.getByLabel('Select TC2',{exact:true}).check();
+ await page.getByRole('button',{name:'Create Test Execution',exact:true}).click();
+ await page.getByLabel('Execution title').fill('Split run');
+ await page.getByLabel('Release / Cycle details').fill('Cycle 1');
+ await page.getByLabel('Mode',{exact:true}).selectOption('automated');
+ await page.getByLabel('Project environment',{exact:true}).selectOption('E1');
+ await page.getByRole('button',{name:'Check automation readiness'}).click();
+ await page.getByText('1 ready for automation · 1 needs attention',{exact:true}).waitFor();
+ await page.getByText('Step 2: action is unsupported.',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('link',{name:'Review or edit case'}).getAttribute('href'),'/projects/P1/testcases?edit=TC2');
+ assert.equal(calls.filter(item=>item.method==='POST' && item.path.endsWith('/executions')).length,0);
+ await page.getByRole('button',{name:'Create execution for ready cases'}).click();
+ await page.getByRole('link',{name:'Open automated execution'}).waitFor();
+ await page.getByRole('button',{name:'Create manual execution for remaining cases'}).click();
+ await page.getByRole('link',{name:'Open manual execution'}).waitFor();
+ const automated=calls.find(item=>item.method==='POST' && item.path.endsWith('/executions/automated'));
+ const manual=calls.find(item=>item.method==='POST' && item.path.endsWith('/executions'));
+ assert.deepEqual(automated.body.cases.map(item=>item.testcase_id),['TC1']);
+ assert.equal(automated.body.require_ready,true);
+ assert.deepEqual(manual.body.cases.map(item=>item.testcase_id),['TC2']);
+ assert.equal(manual.body.environment_id,'E1');
 });
 
 test('select approved cases, create Release/Cycle execution, record and retain separate results',async t=>{
@@ -243,6 +275,42 @@ test('execution and saved result share the snapshot dialog with independent evid
  await snapshots.getByText(/0 of 3 attached/).waitFor();
  await attach();
  assert.deepEqual([...uploads.keys()],['',runId]);
+});
+
+test('automated sign-in explains the timeout and attaches a snapshot to the affected case',async t=>{
+ const {page}=await fixture(t,{projectAutomation:true});
+ const executionId='e'.repeat(32);
+ const endpoint=`/projects/P1/test-results/executions/${executionId}`;
+ const reason='The login was submitted, but the Dashboard heading did not appear within the 15-second check window.';
+ const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,OPTIONS'};
+ let uploadScope;
+ await page.context().route(url=>url.hostname==='feature-api.test' && url.pathname.startsWith(endpoint),async route=>{
+  const request=route.request(), url=new URL(request.url());
+  if(request.method()==='OPTIONS')return route.fulfill({headers,status:204});
+  if(url.pathname.endsWith('/snapshots')){
+   if(request.method()==='POST'){
+    uploadScope=url.searchParams.get('case_id');
+    return route.fulfill({headers,status:201,json:{snapshot_id:'c'.repeat(64),width:1,height:1,size_bytes:68}});
+   }
+   return route.fulfill({headers,json:{snapshots:[],max_images:3,max_bytes:2097152}});
+  }
+  return route.fulfill({headers,json:{
+   execution_id:executionId,lifecycle:'completed',can_run:true,can_change_mode:false,
+   manifest:{title:'Sign-in validation',release_cycle:'Cycle 4',mode:'automated',browser:'local',
+    environment:{name:'QA',env_id:'E1',base_url:'https://qa.example.com/login'},
+    cases:[{testcase_id:'TC1',issues:[],specification:{case:{title:'Sign in',procedure:[{instruction:'Sign in using the selected environment role',expected:'Dashboard is visible'}]}}}]},
+   case_runs:[{verdict:'needs_review',checks:{'step:0':'needs_review'},step_reasons:{'step:0':reason}}],
+  }});
+ });
+ await page.goto(base+'/projects/P1/test-execution?execution='+executionId);
+ await page.getByText(reason,{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Attach or view snapshots'}).click();
+ const dialog=page.getByRole('dialog',{name:'Execution snapshots'});
+ await dialog.getByRole('button',{name:'Upload snapshot'}).waitFor();
+ await dialog.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',
+  buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ZsAAAAASUVORK5CYII=','base64')});
+ await dialog.getByText('Snapshot attached.').waitFor();
+ assert.equal(uploadScope,'TC1');
 });
 
 test('latest execution details appear in History next to Actions',async t=>{

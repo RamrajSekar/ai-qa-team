@@ -6,7 +6,7 @@ from app.db.connection import db
 from app.models.test_result import ManualResultInput, ManualExecutionInput
 from app.routes.approved_visual_runs import actor_id
 from app.services.test_results import TestResults
-from app.services.automated_executions import AutomatedExecutionInput, AutomatedExecutions, ExecutionModeInput, StartExecutionInput
+from app.services.automated_executions import AutomationReadinessInput, AutomatedExecutionInput, AutomatedExecutions, ExecutionModeInput, StartExecutionInput
 from app.services.project_browser_plan import available as project_automation_available
 from app.services.manual_test_snapshots import IMAGE_FORMATS, MAX_BYTES, MAX_IMAGES, ManualTestSnapshots
 from app.utils.auth_dependency import get_current_user
@@ -28,9 +28,14 @@ SnapshotId = Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
 
 async def snapshot_scope(project_id: str, execution_id: RunId, response: Response,
                          run_id: str | None = Query(None, pattern=r"^[0-9a-f]{32}$"),
+                         case_id: str | None = Query(None, pattern=r"^[A-Za-z0-9_-]{1,80}$"),
                          user=Depends(get_current_user)):
     await require_project_member(project_id, user)
-    service = ManualTestSnapshots(db, project_id, execution_id, run_id)
+    if case_id and not project_automation_available():
+        raise HTTPException(404, "Automated case results are unavailable.")
+    if case_id and run_id:
+        raise HTTPException(422, "Select one result for the snapshots.")
+    service = ManualTestSnapshots(db, project_id, execution_id, run_id, case_id)
     await service.check_parent()
     response.headers["Cache-Control"] = "private, no-store"
     return service
@@ -140,6 +145,13 @@ async def automation_environments(project_id: str, response: Response, user=Depe
 async def create_automated_execution(project_id: str, payload: AutomatedExecutionInput, user=Depends(get_current_user)):
     await require_project_admin(project_id, user)
     return await AutomatedExecutions(db).create(project_id, actor_id(user), payload)
+
+
+@router.post("/automation-readiness")
+async def automation_readiness(project_id: str, payload: AutomationReadinessInput, response: Response, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await AutomatedExecutions(db).readiness(project_id, payload)
 
 
 @router.post("/executions/{execution_id}/start", status_code=202)

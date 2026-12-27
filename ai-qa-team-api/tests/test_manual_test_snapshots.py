@@ -70,6 +70,26 @@ class ManualSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(self.path + "/" + "b" * 64)).status_code, 403)
         self.images.find_one.assert_not_awaited()
 
+    async def test_snapshot_is_scoped_to_a_completed_automated_case_that_needs_attention(self):
+        executions = self.db["manual_test_executions"]
+        executions.find_one.return_value = {
+            "manifest": {"mode": "automated", "cases": [{"testcase_id": "TC1"}, {"testcase_id": "TC2"}]},
+            "case_runs": [{"verdict": "needs_review"}, {"verdict": "passed"}],
+            "dispatch_requested_by": "member",
+        }
+        with patch.object(routes, "project_automation_available", return_value=True):
+            result = await self.client.post(
+                self.path, params={"case_id": "TC1"}, headers={"Content-Type": "image/png"}, content=screenshot(),
+            )
+            self.assertEqual(result.status_code, 201, result.text)
+            self.assertEqual(self.images.update_one.call_args.args[0]["case_id"], "TC1")
+            parent_filter = executions.find_one.call_args.args[0]
+            self.assertEqual(parent_filter, {"project_id": "P1", "execution_id": EXECUTION,
+                                             "manifest.mode": "automated", "lifecycle": "completed"})
+            self.assertEqual((await self.client.get(self.path, params={"case_id": "TC2"})).status_code, 404)
+            self.assertEqual((await self.client.get(self.path, params={"case_id": "TC1", "run_id": RUN})).status_code, 422)
+        executions.find_one_and_update.assert_not_awaited()
+
     async def test_rejects_invalid_and_oversized_uploads(self):
         for media_type, data, status in (
             ("image/svg+xml", b"<svg/>", 415),

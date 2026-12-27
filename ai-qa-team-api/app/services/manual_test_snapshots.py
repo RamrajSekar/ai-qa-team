@@ -1,4 +1,4 @@
-"""Private screenshot evidence for manual executions and saved results."""
+"""Private, user-reviewed screenshot evidence for executions and saved results."""
 from base64 import b64encode
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -36,14 +36,27 @@ def sanitize_snapshot(data, media_type):
 
 
 class ManualTestSnapshots:
-    def __init__(self, database, project_id, execution_id, run_id):
+    def __init__(self, database, project_id, execution_id, run_id, case_id=None):
         self.db = database
         self.scope = {"project_id": project_id, "execution_id": execution_id, "run_id": run_id}
+        self.case_id = case_id
+        if case_id is not None:
+            self.scope["case_id"] = case_id
         self.target = {"_id": digest(self.scope), **self.scope}
         self.collection = database[COLLECTION]
 
     async def check_parent(self):
         execution = {key: self.scope[key] for key in ("project_id", "execution_id")}
+        if self.case_id is not None:
+            parent = await self.db["manual_test_executions"].find_one(
+                {**execution, "manifest.mode": "automated", "lifecycle": "completed"},
+                {"manifest.cases.testcase_id": 1, "case_runs.verdict": 1, "dispatch_requested_by": 1},
+            )
+            if parent and parent.get("dispatch_requested_by"):
+                for case, result in zip(parent["manifest"]["cases"], parent["case_runs"]):
+                    if case["testcase_id"] == self.case_id and result.get("verdict") in {"failed", "blocked", "needs_review"}:
+                        return
+            raise HTTPException(404, "Automated case result not found in this execution.")
         parent = await self.db["manual_test_executions"].find_one(execution, {"_id": 1, "manifest.mode": 1})
         if not parent or parent.get("manifest", {}).get("mode") == "automated":
             raise HTTPException(404, "Manual execution not found in this project.")
@@ -59,10 +72,13 @@ class ManualTestSnapshots:
     async def add(self, data, media_type):
         data, width, height = sanitize_snapshot(data, media_type)
         execution = {key: self.scope[key] for key in ("project_id", "execution_id")}
-        locked = await self.db["manual_test_executions"].find_one_and_update(
-            {**execution, "manifest.mode": "manual"}, {"$set": {"mode_locked": True}}, return_document=ReturnDocument.AFTER)
-        if not locked:
-            raise HTTPException(409, "The execution mode changed. Refresh before attaching evidence.")
+        if self.case_id is None:
+            locked = await self.db["manual_test_executions"].find_one_and_update(
+                {**execution, "manifest.mode": "manual"}, {"$set": {"mode_locked": True}}, return_document=ReturnDocument.AFTER)
+            if not locked:
+                raise HTTPException(409, "The execution mode changed. Refresh before attaching evidence.")
+        else:
+            await self.check_parent()
         snapshot_id = sha256(data).hexdigest()
         metadata = {
             "snapshot_id": snapshot_id, "media_type": media_type, "size_bytes": len(data),

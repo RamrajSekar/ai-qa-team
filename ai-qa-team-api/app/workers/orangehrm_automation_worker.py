@@ -22,6 +22,25 @@ from app.workers.approved_workflow_worker import SESSION, SLOT, Stopped, authori
 RUNNER = Path(__file__).resolve().parents[3] / "visual-runner" / "orangehrm_pilot.py"
 STATES = {"passed", "failed", "blocked", "needs_review", "not_run"}
 CHECKS = {"sign_in", "dashboard"}
+SIGN_IN_REASONS = {
+    "sign_in_before_submit": ("needs_review", "The worker could not safely complete the sign-in form. It did not submit the login."),
+    "sign_in_submit_unconfirmed": ("needs_review", "The login submission could not be confirmed. The worker did not retry it."),
+    "sign_in_check_unavailable": ("needs_review", "The login was submitted, but the browser could not complete the expected result check."),
+    "dashboard_timeout": ("needs_review", "The login was submitted, but the Dashboard heading did not appear within the 15-second check window."),
+    "sign_in_check_timeout": ("needs_review", "The login was submitted, but the expected result was not observed within the 15-second check window."),
+    "sign_in_rejected": ("failed", "OrangeHRM reported invalid credentials after sign-in."),
+}
+
+
+def sign_in_messages(reasons, checks, sign_in_steps):
+    if not isinstance(reasons, dict) or not reasons.keys() <= sign_in_steps:
+        raise RuntimeError("Invalid sign-in diagnostics")
+    messages = {}
+    for identity, code in reasons.items():
+        if not isinstance(code, str) or code not in SIGN_IN_REASONS or checks[identity] != SIGN_IN_REASONS[code][0]:
+            raise RuntimeError("Invalid sign-in diagnostic")
+        messages[identity] = SIGN_IN_REASONS[code][1]
+    return messages
 
 
 async def private_payload(db, row, selection):
@@ -63,7 +82,7 @@ class OrangeHRMWorker:
         self.slots = db["approved_visual_execution_slots"]
 
     @staticmethod
-    async def execute(payload, checkpoint, session_event, *, runner=RUNNER, check_keys=CHECKS):
+    async def execute(payload, checkpoint, session_event, *, runner=RUNNER, check_keys=CHECKS, sign_in_details=None):
         launch = "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2], run_name='__main__')"
         env = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
@@ -73,6 +92,8 @@ class OrangeHRMWorker:
             stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192)
         try:
             browser = payload["browser"]
+            sign_in_steps = {f"step:{index}" for index, step in enumerate(payload["plan"]["steps"])
+                             if step["action"]["kind"] == "sign_in"} if sign_in_details is not None else set()
             process.stdin.write((json.dumps(payload) + "\n").encode())
             payload.clear()
             await process.stdin.drain()
@@ -102,6 +123,8 @@ class OrangeHRMWorker:
                     await process.wait()
                     if process.returncode:
                         raise RuntimeError("Pilot process ended unexpectedly")
+                    if sign_in_details is not None:
+                        sign_in_details.update(sign_in_messages(event.get("step_reasons", {}), checks, sign_in_steps))
                     return checks, event["cleanup"]
             finally:
                 pending.cancel()
