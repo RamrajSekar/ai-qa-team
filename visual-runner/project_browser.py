@@ -1,0 +1,219 @@
+"""Direct WebDriver execution for the project-browser-v1 approved action contract."""
+import io
+import json
+import re
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import threading
+from urllib.parse import quote, urljoin, urlsplit
+
+from robot.api import TestSuite
+from robot.api.deco import keyword, library
+
+from lab.webdriver import DirectWebDriver
+from orangehrm_pilot import ELEMENT_KEY, HostedChrome, OrangeHRMProxy, PilotProxy, element, until
+from workflow_preflight import emit
+
+
+CONTEXT = None
+
+
+class ProjectHostedChrome(HostedChrome):
+    def capabilities(self):
+        result = super().capabilities()
+        result["bstack:options"]["sessionName"] = "Project browser execution"
+        return result
+
+
+class BrowserCase:
+    def __init__(self, browser, payload, outcomes):
+        self.browser = browser
+        self.url = payload["url"]
+        self.host = payload["host"]
+        self.payload = payload
+        self.outcomes = outcomes
+
+    def same_origin(self, url):
+        actual = urlsplit(url)
+        return actual.scheme == "https" and actual.netloc == self.host
+
+    def origin_check(self):
+        if not self.same_origin(self.browser.command("GET", "url")):
+            raise RuntimeError("Unexpected application origin")
+
+    def open(self):
+        self.browser.command("POST", "url", {"url": self.url})
+        self.origin_check()
+
+    def named(self, query, label, *, clickable=False):
+        matches = []
+        elements = self.browser.command("POST", "elements", {"using": "css selector", "value": query})
+        if len(elements) > 120:
+            return None
+        for candidate in elements:
+            path = "element/" + quote(candidate[ELEMENT_KEY], safe="")
+            prop = "computedlabel" if clickable else "text"
+            if (self.browser.command("GET", f"{path}/{prop}").strip() == label
+                    and self.browser.command("GET", f"{path}/displayed")):
+                matches.append(path)
+                if len(matches) > 1:
+                    return None
+        return matches[0] if matches else None
+
+    def sign_in(self):
+        browser = self.browser
+        credentials = self.payload.get("credentials")
+        if not credentials:
+            raise RuntimeError("Missing approved role")
+
+        def safe_form():
+            self.origin_check()
+            form = element(browser, "form")
+            current = browser.command("GET", "url")
+            if (not form or not self.same_origin(urljoin(current, browser.command("GET", form + "/attribute/action") or current))
+                    or (browser.command("GET", form + "/attribute/method") or "").lower() != "post"):
+                return None
+            return form
+
+        if not until(safe_form):
+            raise RuntimeError("Approved form unavailable")
+        controls = [element(browser, target) for target in (
+            "form input[autocomplete='username'], form input[name='username'], form input[type='email']",
+            "form input[type='password']", "form button[type='submit'], form input[type='submit']",
+        )]
+        if not all(controls):
+            raise RuntimeError("Login controls are ambiguous or unavailable")
+        for control, field in zip(controls[:2], ("username", "password")):
+            if not safe_form() or not browser.command("GET", control + "/enabled"):
+                raise RuntimeError("Approved form changed")
+            browser.command("POST", control + "/value", {"text": credentials[field]})
+        if (not safe_form() or not browser.command("GET", controls[2] + "/enabled")
+                or browser.command("GET", controls[2] + "/attribute/formaction")
+                or browser.command("GET", controls[2] + "/attribute/formmethod")):
+            raise RuntimeError("Approved submit control changed")
+        browser.command("POST", controls[2] + "/click", {})
+
+    def check(self, rule):
+        kind = rule["kind"]
+
+        def observe():
+            self.origin_check()
+            if kind == "title":
+                return self.browser.command("GET", "title") == rule["value"]
+            if kind == "heading":
+                return bool(self.named("h1,h2,h3,h4,h5,h6,[role='heading']", rule["value"]))
+            if kind == "login_form":
+                return bool(element(self.browser, "form input[type='password']"))
+            raise ValueError("Unknown browser assertion")
+
+        if until(observe):
+            return "passed"
+        # A missing/ambiguous element is inconclusive. A readable contradictory title is a failure.
+        return "failed" if kind == "title" and self.browser.command("GET", "title") else "needs_review"
+
+    def step(self, index):
+        operation = self.payload["plan"]["steps"][index]["action"]
+        kind = operation["kind"]
+        if index == 0 or kind == "open":
+            self.open()
+        if kind == "sign_in":
+            self.sign_in()
+        elif kind == "click":
+            self.origin_check()
+            control = until(lambda: self.named("button,a,input[type='submit'],[role='button']", operation["value"], clickable=True))
+            if not control or not self.browser.command("GET", control + "/enabled"):
+                self.outcomes[f"step:{index}"] = "blocked"
+                raise RuntimeError("Approved target unavailable")
+            self.origin_check()
+            self.browser.command("POST", control + "/click", {})
+        elif kind != "open":
+            raise ValueError("Unknown browser action")
+        self.assert_result("step", index, self.payload["plan"]["steps"][index]["check"])
+
+    def assert_result(self, prefix, index, rule):
+        identity = f"{prefix}:{index}"
+        self.outcomes[identity] = self.check(rule)
+        if self.outcomes[identity] != "passed":
+            raise RuntimeError("Approved browser assertion did not pass")
+
+
+@library(auto_keywords=False)
+class ProjectBrowserLibrary:
+    @keyword("Perform approved browser step")
+    def approved_step(self, index: int):
+        CONTEXT.step(index)
+
+    @keyword("Check additional approved expectation")
+    def extra(self, index: int):
+        CONTEXT.assert_result("assertion", index, CONTEXT.payload["plan"]["assertions"][index])
+
+
+def execute(browser, payload, outcomes):
+    global CONTEXT
+    CONTEXT = BrowserCase(browser, payload, outcomes)
+    sys.modules["project_browser"] = sys.modules[__name__]
+    suite = TestSuite("Approved project test case")
+    suite.resource.imports.library("project_browser.ProjectBrowserLibrary")
+    case = suite.tests.create("Approved browser procedure")
+    for index in range(len(payload["plan"]["steps"])):
+        case.body.create_keyword("Perform approved browser step", args=[str(index)])
+    for index in range(len(payload["plan"]["assertions"])):
+        case.body.create_keyword("Check additional approved expectation", args=[str(index)])
+    try:
+        suite.run(output=None, log=None, report=None, console="none", stdout=io.StringIO(), stderr=io.StringIO())
+    finally:
+        CONTEXT = None
+
+
+def main():
+    outcomes = {}
+    cleanup = False
+    try:
+        raw = sys.stdin.buffer.readline(60001)
+        if len(raw) > 60000:
+            raise ValueError("Invalid browser payload size")
+        payload = json.loads(raw)
+        if payload["operation"] != "project-browser-v1" or not re.fullmatch(r"[a-z0-9][a-z0-9.-]+\.[a-z]{2,63}", payload["host"]):
+            raise ValueError("Invalid browser operation")
+        expected = urlsplit(payload["url"])
+        if expected.scheme != "https" or expected.netloc != payload["host"] or expected.query or expected.fragment:
+            raise ValueError("Invalid browser destination")
+        for prefix, field in (("step", "steps"), ("assertion", "assertions")):
+            outcomes.update({f"{prefix}:{index}": "not_run" for index in range(len(payload["plan"][field]))})
+        if payload["browser"] == "browserstack":
+            browser = ProjectHostedChrome(payload["provider"])
+            try:
+                browser.open()
+                execute(browser, payload, outcomes)
+            finally:
+                browser.close()
+                cleanup = browser.cleanup_confirmed
+        elif payload["browser"] == "local":
+            metrics = {}
+            with PilotProxy(("127.0.0.1", 0), OrangeHRMProxy) as proxy, TemporaryDirectory() as workspace:
+                proxy.allowed_host = payload["host"]
+                threading.Thread(target=proxy.serve_forever, daemon=True).start()
+                try:
+                    browser = DirectWebDriver(payload["chrome"], payload["driver"],
+                        f"http://127.0.0.1:{proxy.server_address[1]}", False, Path(workspace),
+                        lambda: None, telemetry=metrics.update, verbose=False)
+                    try:
+                        execute(browser, payload, outcomes)
+                    finally:
+                        browser.close()
+                finally:
+                    proxy.shutdown()
+            cleanup = metrics.get("cleanup") == "driver_exited_job_closed"
+    except BaseException:
+        pass  # Never publish command payloads, credential values, or provider error strings.
+    if not any(outcome in {"failed", "blocked", "needs_review"} for outcome in outcomes.values()):
+        for identity, outcome in outcomes.items():
+            if outcome == "not_run":
+                outcomes[identity] = "needs_review"
+                break
+    emit({"event": "result", "checks": outcomes, "cleanup": cleanup})
+
+
+if __name__ == "__main__":
+    main()

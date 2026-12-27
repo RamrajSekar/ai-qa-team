@@ -36,7 +36,8 @@ class OrangeHRMProxy(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(8)
         request = self.rfile.readline(2048).split()
-        if len(request) != 3 or request[:2] != [b"CONNECT", f"{HOST}:443".encode()]:
+        host = self.server.allowed_host
+        if len(request) != 3 or request[:2] != [b"CONNECT", f"{host}:443".encode()]:
             self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
             return
         for _ in range(40):
@@ -47,7 +48,7 @@ class OrangeHRMProxy(socketserver.StreamRequestHandler):
                 return
         else:
             return
-        for family, kind, protocol, _, address in socket.getaddrinfo(HOST, 443, type=socket.SOCK_STREAM):
+        for family, kind, protocol, _, address in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
             if not ipaddress.ip_address(address[0]).is_global:
                 continue
             with socket.socket(family, kind, protocol) as upstream:
@@ -70,6 +71,7 @@ class OrangeHRMProxy(socketserver.StreamRequestHandler):
 
 class PilotProxy(socketserver.ThreadingTCPServer):
     daemon_threads = True
+    allowed_host = HOST
 
     def handle_error(self, request, client_address):
         pass  # No URL, bytes, or remote error text goes into logs.

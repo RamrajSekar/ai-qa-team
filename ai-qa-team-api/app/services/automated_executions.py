@@ -1,0 +1,221 @@
+"""Project-scoped creation and control of approved browser executions."""
+from datetime import datetime, timezone
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pydantic import Field, model_validator
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+from app.config import settings
+from app.models.approved_visual_run import Contract
+from app.models.test_result import ManualExecutionInput, SelectedCase
+from app.services.approved_visual_run import digest
+from app.services.project_browser_plan import POLICY, compile_case, require_available, target_host
+from app.services.test_results import TestResults
+
+
+EXECUTIONS = "manual_test_executions"  # Existing execution history and erasure scope.
+TERMINAL = {"passed", "failed", "blocked", "needs_review", "cancelled"}
+
+
+class AutomatedExecutionInput(ManualExecutionInput):
+    environment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    browser: Literal["local", "browserstack"]
+    credential_role: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class ExecutionModeInput(Contract):
+    mode: Literal["manual", "automated"]
+    environment_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    browser: Literal["local", "browserstack"] | None = None
+    credential_role: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def require_automated_selection(self):
+        if self.mode == "automated" and (not self.environment_id or not self.browser):
+            raise ValueError("Choose an environment and browser.")
+        return self
+
+
+class StartExecutionInput(Contract):
+    manifest_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def browser_configured(browser, host):
+    if not settings.visual_runner_python:
+        return False
+    if browser == "local":
+        return bool(settings.visual_runner_chrome and settings.visual_runner_driver)
+    return bool(settings.browserstack_username and settings.browserstack_access_key
+                and settings.project_automation_browserstack_proxies.get(host))
+
+
+def summarize(row):
+    counts = {outcome: 0 for outcome in (*sorted(TERMINAL), "not_run")}
+    for case in row["case_runs"]:
+        counts[case["verdict"] or "not_run"] += 1
+    return counts, len(row["case_runs"]) - counts["not_run"]
+
+
+class AutomatedExecutions:
+    def __init__(self, db):
+        self.db = db
+        self.rows = db[EXECUTIONS]
+        self.design = TestResults(db)
+
+    async def environments(self, project):
+        require_available()
+        rows = await self.db["environments"].find(
+            {"project_id": project}, {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1,
+                                    "credentials.role": 1, "credentials.password_configured": 1},
+        ).limit(100).to_list(100)
+        choices = []
+        for row in rows:
+            try:
+                host = target_host(row.get("base_url", ""))
+            except HTTPException:
+                continue
+            if not row.get("env_id"):
+                continue
+            choices.append({"env_id": row["env_id"], "name": row.get("name") or row.get("env_type") or row["env_id"],
+                "roles": [item["role"] for item in row.get("credentials", []) if item.get("password_configured")],
+                "browsers": [browser for browser in ("local", "browserstack") if browser_configured(browser, host)]})
+        return choices
+
+    async def create(self, project, actor, payload):
+        require_available()
+        identity = digest([POLICY, project, actor, payload.idempotency_key])
+        fingerprint = digest(payload.model_dump())
+        scope = {"_id": identity, "project_id": project}
+        existing = await self.rows.find_one(scope)
+        if existing:
+            return self.match(existing, fingerprint)
+        manifest, states = await self.prepare(project, payload)
+        row = {**scope, "execution_id": uuid4().hex, "schema_version": POLICY, "manifest": manifest,
+               "manifest_digest": digest([project, manifest], settings.jwt_secret_key.encode()),
+               "request_digest": fingerprint, "case_runs": states, "lifecycle": self.initial_state(states),
+               "created_by": actor, "created_at": utcnow().isoformat()}
+        try:
+            await self.rows.insert_one(row)
+        except DuplicateKeyError:
+            return self.match(await self.rows.find_one(scope), fingerprint)
+        return self.match(row, fingerprint)
+
+    @staticmethod
+    def initial_state(states):
+        return "not_started" if any(state["verdict"] is None for state in states) else "completed"
+
+    async def prepare(self, project, payload):
+        if not payload.title.strip() or not payload.release_cycle.strip():
+            raise HTTPException(422, "Enter a title and Release/Cycle details.")
+        if len({item.testcase_id for item in payload.cases}) != len(payload.cases):
+            raise HTTPException(422, "Select each case once.")
+        env = await self.db["environments"].find_one({"project_id": project, "env_id": payload.environment_id},
+            {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "revision": 1,
+             "credentials.role": 1, "credentials.password_configured": 1, "credentials.credential_id": 1})
+        if not env:
+            raise HTTPException(404, "Environment not found in this project.")
+        url = env.get("base_url", "")
+        host = target_host(url)
+        if not browser_configured(payload.browser, host):
+            raise HTTPException(409, "The selected browser is unavailable for this environment.")
+        credential = next((item for item in env.get("credentials", []) if item.get("role") == payload.credential_role
+                           and item.get("password_configured") and item.get("credential_id")), None)
+        if payload.credential_role and not credential:
+            raise HTTPException(422, "Select a current environment role with a saved password.")
+        cases, states = [], []
+        for selected in payload.cases:
+            version, _ = await self.design.eligible(project, selected.testcase_id)
+            if not version or version["version_id"] != selected.version_id:
+                raise HTTPException(409, "A selected case approval changed. Refresh your selection.")
+            plan, issues = compile_case(version["case"], url, host, payload.credential_role)
+            cases.append({"testcase_id": selected.testcase_id, "specification": self.design.specification(version), "plan": plan,
+                          "issues": issues})
+            states.append({"verdict": "needs_review" if issues else None, "checks": {}})
+        manifest = {"title": payload.title.strip(), "release_cycle": payload.release_cycle.strip(), "mode": "automated",
+                    "adapter": POLICY, "browser": payload.browser, "credential_id": credential["credential_id"] if credential else None,
+                    "credential_role": payload.credential_role, "environment": {key: env.get(key) for key in
+                        ("env_id", "name", "env_type", "base_url", "revision")}, "cases": cases}
+        return manifest, states
+
+    async def change_mode(self, project, execution_id, actor, selection):
+        require_available()
+        scope = {"project_id": project, "execution_id": execution_id}
+        row = await self.rows.find_one(scope)
+        if not row:
+            raise HTTPException(404, "Execution not found in this project.")
+        if row.get("mode_locked") or row.get("dispatch_requested_by"):
+            raise HTTPException(409, "Change the mode before starting or recording this execution.")
+        if (await self.db["test_results"].find_one(scope, {"_id": 1})
+                or await self.db["manual_test_snapshots"].find_one(scope, {"_id": 1})):
+            raise HTTPException(409, "Results or evidence have already been saved for this execution.")
+        old = row["manifest"]
+        if old.get("mode") == selection.mode:
+            raise HTTPException(409, "Choose a different execution mode.")
+        if selection.mode == "automated":
+            cases = [SelectedCase(testcase_id=item["testcase_id"], version_id=item["specification"]["version_id"])
+                     for item in old["cases"]]
+            manifest, states = await self.prepare(project, AutomatedExecutionInput(
+                title=old["title"], release_cycle=old["release_cycle"], cases=cases,
+                environment_id=selection.environment_id, browser=selection.browser, credential_role=selection.credential_role,
+                idempotency_key=execution_id,
+            ))
+            changes = {"manifest": manifest, "manifest_digest": digest([project, manifest], settings.jwt_secret_key.encode()),
+                       "schema_version": POLICY, "case_runs": states, "lifecycle": self.initial_state(states)}
+        else:
+            env_id = (old.get("environment") or {}).get("env_id")
+            manifest = {**{key: old[key] for key in ("title", "release_cycle")}, "mode": "manual", "adapter": "human-report-v1",
+                "environment": await self.design.environment(project, env_id),
+                "cases": [{"testcase_id": item["testcase_id"], "specification": item["specification"]} for item in old["cases"]]}
+            changes = {"manifest": manifest, "manifest_digest": digest(manifest), "schema_version": "manual-execution-v1",
+                       "case_runs": [], "lifecycle": "not_started"}
+        updated = await self.rows.update_one({**scope, "manifest_digest": row["manifest_digest"], "mode_locked": {"$ne": True}},
+            {"$set": changes, "$push": {"mode_history": {"$each": [{"from": old["mode"], "to": selection.mode,
+                "at": utcnow(), "by": actor, "previous_manifest_digest": row["manifest_digest"]}], "$slice": -20}}})
+        if not updated.matched_count:
+            raise HTTPException(409, "The execution changed. Refresh before switching mode.")
+        return {"execution_id": execution_id, "mode": selection.mode}
+
+    @staticmethod
+    def match(row, fingerprint):
+        if not row or row["request_digest"] != fingerprint:
+            raise HTTPException(409, "This execution save key was used with different content.")
+        return {"execution_id": row["execution_id"]}
+
+    async def control(self, project, execution_id, actor, *, cancel=False, expected_digest=None):
+        require_available()
+        scope = {"project_id": project, "execution_id": execution_id, "schema_version": POLICY}
+        if not cancel:
+            scope["manifest_digest"] = expected_digest
+            states = (("not_started", {"lifecycle": "queued", "dispatch_requested_by": actor, "queued_at": utcnow(),
+                                      "mode_locked": True}),)
+        else:
+            states = (
+                ("running", {"lifecycle": "cancelling"}),
+                ("queued", {"lifecycle": "cancelled"}),
+                ("not_started", {"lifecycle": "cancelled"}),
+            )
+        for _ in range(2 if cancel else 1):
+            for state, fields in states:
+                condition = {**scope, "lifecycle": state}
+                if cancel and state != "running":
+                    row = await self.rows.find_one(condition)
+                    if not row:
+                        continue
+                    condition["execution_token"] = row.get("execution_token")
+                    fields["case_runs"] = [case if case["verdict"] else {"verdict": "cancelled", "checks": {}}
+                                           for case in row["case_runs"]]
+                updated = await self.rows.find_one_and_update(condition, {"$set": fields},
+                                                             return_document=ReturnDocument.AFTER)
+                if updated:
+                    return {"lifecycle": updated["lifecycle"]}
+        current = await self.rows.find_one(scope)
+        if not current:
+            raise HTTPException(409, "Execution changed or is no longer automated. Refresh before continuing.")
+        return {"lifecycle": current["lifecycle"]}

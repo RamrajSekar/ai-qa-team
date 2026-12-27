@@ -1,0 +1,110 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { apiFetch } from "@/utils/api";
+import { DesignBadge } from "./DesignWorkspace";
+
+type Case = { testcase_id: string; issues: string[]; specification: { case: {
+  title: string; procedure: { instruction: string; expected: string }[]; assertions?: string[];
+} } };
+type CaseRun = { verdict: string | null; checks: Record<string, string>; reason?: string };
+
+export interface AutomatedExecution {
+  execution_id: string;
+  manifest_digest: string;
+  lifecycle: string;
+  completed_count: number;
+  can_run?: boolean;
+  can_change_mode?: boolean;
+  case_runs: CaseRun[];
+  manifest: {
+    title: string; release_cycle: string; mode: "automated"; browser: string;
+    environment: { name?: string; env_type?: string; env_id: string; base_url: string };
+    cases: Case[];
+  };
+}
+
+function label(value: string) {
+  const text = value.replaceAll("_", " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export default function AutomatedExecutionResults({ projectId, execution, reload }: {
+  projectId: string; execution: AutomatedExecution; reload: (signal?: AbortSignal) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const active = ["queued", "running", "cancelling"].includes(execution.lifecycle);
+  const root = `/projects/${encodeURIComponent(projectId)}`;
+  const { manifest } = execution;
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        await reload(AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]));
+        if (!controller.signal.aborted) setError("");
+      } catch {
+        if (!controller.signal.aborted) setError("Could not refresh browser results.");
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 2000);
+    }
+    timer = setTimeout(() => void refresh(), 1000);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [active, reload]);
+
+  async function control(action: "start" | "cancel") {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await apiFetch(`${root}/test-results/executions/${encodeURIComponent(execution.execution_id)}/${action}`,
+        { method: "POST", signal: AbortSignal.timeout(12000),
+          body: action === "start" ? JSON.stringify({ manifest_digest: execution.manifest_digest }) : undefined });
+      if (!result.ok) throw new Error(typeof result.data?.detail === "string" ? result.data.detail : "Execution request failed.");
+      await reload(AbortSignal.timeout(8000));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Execution request could not be confirmed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <section className="space-y-2">
+      <div className="design-record-heading"><h2 className="text-xl font-semibold">{manifest.title}</h2><DesignBadge>{label(execution.lifecycle)}</DesignBadge></div>
+      <p className="whitespace-pre-wrap">Release / Cycle: {manifest.release_cycle}</p>
+      <p>Automated · {manifest.browser === "local" ? "Local Chrome" : "BrowserStack"} · {execution.completed_count}/{manifest.cases.length} cases evaluated</p>
+      <p className="break-all">{manifest.environment.name || manifest.environment.env_type || manifest.environment.env_id} · {manifest.environment.base_url}</p>
+      {execution.can_run && execution.lifecycle === "not_started" && <button className="workspace-button workspace-primary"
+        type="button" disabled={busy} onClick={() => void control("start")}>Run automation</button>}
+      {execution.can_run && (execution.lifecycle === "queued" || execution.lifecycle === "running") && <button className="workspace-button"
+        type="button" disabled={busy} onClick={() => void control("cancel")}>Cancel automation</button>}
+      {error && <p role="alert">{error}</p>}
+    </section>
+    <div className="workspace-table-scroll design-table" role="region" aria-label="Automated execution cases" tabIndex={0}>
+      <table><thead><tr><th className="font-bold">Test case</th><th className="font-bold">Result</th><th className="font-bold">Steps and checks</th></tr></thead>
+        <tbody>{manifest.cases.map((item, index) => {
+          const run = execution.case_runs[index];
+          return <tr key={item.testcase_id}>
+            <td>{item.specification.case.title}</td>
+            <td><DesignBadge>{label(run?.verdict || "not_run")}</DesignBadge>{run?.reason && <p>{run.reason}</p>}</td>
+            <td>
+              {item.issues.length > 0 && <ul className="list-disc pl-5">{item.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+              <details><summary>Step results</summary>
+                <ol className="list-decimal space-y-2 pl-5">{item.specification.case.procedure.map((step, stepIndex) => <li key={stepIndex}>
+                  <p>{step.instruction}</p><p>Expected: {step.expected}</p><p>{label(run?.checks[`step:${stepIndex}`] || "not_run")}</p>
+                </li>)}</ol>
+                {item.specification.case.assertions?.map((assertion, assertionIndex) => <p key={assertionIndex}>
+                  {assertion} · {label(run?.checks[`assertion:${assertionIndex}`] || "not_run")}
+                </p>)}
+              </details>
+            </td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    <Link className="design-back-link" href={`${root}/test-execution`}>All test executions</Link>
+  </>;
+}

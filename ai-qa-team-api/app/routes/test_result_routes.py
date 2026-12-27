@@ -6,10 +6,12 @@ from app.db.connection import db
 from app.models.test_result import ManualResultInput, ManualExecutionInput
 from app.routes.approved_visual_runs import actor_id
 from app.services.test_results import TestResults
+from app.services.automated_executions import AutomatedExecutionInput, AutomatedExecutions, ExecutionModeInput, StartExecutionInput
+from app.services.project_browser_plan import available as project_automation_available
 from app.services.manual_test_snapshots import IMAGE_FORMATS, MAX_BYTES, MAX_IMAGES, ManualTestSnapshots
 from app.utils.auth_dependency import get_current_user
 from app.utils.feature_flags import feature_required
-from app.utils.project_authorization import require_project_member
+from app.utils.project_authorization import require_project_admin, require_project_member
 from app.utils.safe_validation_route import SafeValidationRoute
 from app.models.attempt_bug import BugLinkInput
 from app.services.attempt_bugs import AttemptBugs
@@ -127,8 +129,45 @@ async def executions(project_id: str, response: Response, skip: int = Query(0, g
     return await TestResults(db).executions(project_id, skip)
 
 
+@router.get("/automation-environments")
+async def automation_environments(project_id: str, response: Response, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await AutomatedExecutions(db).environments(project_id)
+
+
+@router.post("/executions/automated", status_code=201)
+async def create_automated_execution(project_id: str, payload: AutomatedExecutionInput, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    return await AutomatedExecutions(db).create(project_id, actor_id(user), payload)
+
+
+@router.post("/executions/{execution_id}/start", status_code=202)
+async def start_automated_execution(project_id: str, execution_id: RunId, payload: StartExecutionInput, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    return await AutomatedExecutions(db).control(project_id, execution_id, actor_id(user), expected_digest=payload.manifest_digest)
+
+
+@router.post("/executions/{execution_id}/cancel")
+async def cancel_automated_execution(project_id: str, execution_id: RunId, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    return await AutomatedExecutions(db).control(project_id, execution_id, actor_id(user), cancel=True)
+
+
+@router.patch("/executions/{execution_id}/mode")
+async def change_execution_mode(project_id: str, execution_id: RunId, payload: ExecutionModeInput, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    return await AutomatedExecutions(db).change_mode(project_id, execution_id, actor_id(user), payload)
+
+
 @router.get("/executions/{execution_id}")
 async def execution(project_id: str, execution_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")], response: Response, user=Depends(get_current_user)):
-    await require_project_member(project_id, user)
+    access = await require_project_member(project_id, user)
     response.headers["Cache-Control"] = "private, no-store"
-    return await TestResults(db).execution(project_id, execution_id)
+    result = await TestResults(db).execution(project_id, execution_id)
+    admin = bool(access and access[1].get("role") == "ADMIN")
+    if result["manifest"].get("mode") == "automated":
+        result["can_run"] = admin
+    if project_automation_available():
+        result["can_change_mode"] = admin and not result.pop("mode_locked", False)
+    return result

@@ -62,13 +62,14 @@ class OrangeHRMWorker:
         self.runs = db[RUNS]
         self.slots = db["approved_visual_execution_slots"]
 
-    async def execute(self, payload, checkpoint, session_event):
+    @staticmethod
+    async def execute(payload, checkpoint, session_event, *, runner=RUNNER, check_keys=CHECKS):
         launch = "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2], run_name='__main__')"
         env = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
         }}
         process = await asyncio.create_subprocess_exec(settings.visual_runner_python, "-I", "-c", launch,
-            str(RUNNER.parent), str(RUNNER), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            str(runner.parent), str(runner), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192)
         try:
             browser = payload["browser"]
@@ -92,11 +93,11 @@ class OrangeHRMWorker:
                         continue
                     checks = event.get("checks")
                     if (event.get("event") != "result" or type(event.get("cleanup")) is not bool
-                            or not isinstance(checks, dict) or set(checks) != CHECKS
+                            or not isinstance(checks, dict) or set(checks) != check_keys
                             or not all(isinstance(status, str) and status in STATES for status in checks.values())):
                         raise RuntimeError("Invalid pilot result")
-                    if checks["dashboard"] == "passed" and (checks["sign_in"] != "passed"
-                            or (browser == "browserstack" and not session_seen)):
+                    if ((checks.get("dashboard") == "passed" and checks.get("sign_in") != "passed")
+                            or (browser == "browserstack" and not session_seen and "passed" in checks.values())):
                         raise RuntimeError("Unverified pilot result")
                     await process.wait()
                     if process.returncode:

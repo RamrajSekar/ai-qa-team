@@ -225,7 +225,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
           {kind === "scenarios" ? <><option value="approved">Approved</option><option value="pending">In Review</option></> : caseStatuses.map(status => <option key={status} value={status}>{designStatusLabel(status)}</option>)}
         </select></label>
       </DesignToolbar>
-      {manualEnabled && <div className="design-selection-bar"><span>{selectedCases.length}/10 approved cases selected</span><button className="workspace-button workspace-primary" disabled={!selectedCases.length} onClick={() => setCreatingExecution(true)}>Create Test Execution</button><Link className="design-back-link" href={`${projectPath}/test-execution`}>View manual executions</Link></div>}
+      {manualEnabled && <div className="design-selection-bar"><span>{selectedCases.length}/10 approved cases selected</span><button className="workspace-button workspace-primary" disabled={!selectedCases.length} onClick={() => setCreatingExecution(true)}>Create Test Execution</button><Link className="design-back-link" href={`${projectPath}/test-execution`}>{enabled("project_automation") ? "View test executions" : "View manual executions"}</Link></div>}
       {summaryError && <div role="alert"><p>{summaryError}</p><button className="workspace-button" onClick={() => void loadSummaries(cases)}>Refresh result summaries</button></div>}
       {approvalMessage && <p role="status">{approvalMessage}</p>}
       {actionError && !deleteId && <p role="alert">{actionError}</p>}
@@ -275,7 +275,8 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
           <button className="workspace-button" disabled={count < 50} onClick={() => { setPage(page + 1); setSelectedCases([]); setQuery(""); setStatusFilter("all"); }}>Next</button>
         </nav>
       </>}
-      {creatingExecution && <CreateManualExecution projectId={projectId} cases={selectedCases} onClose={() => setCreatingExecution(false)} />}
+      {creatingExecution && <CreateManualExecution projectId={projectId} cases={selectedCases}
+        automationEnabled={canApprove && enabled("project_automation")} onClose={() => setCreatingExecution(false)} />}
       {reviewCase && <WorkspaceDialog open title={`Review test case: ${reviewCase.title}`} onClose={() => { setReviewCase(null); void loadSummaries(cases); }} className="workspace-dialog-wide">
         <div className="design-page"><header><p className="workspace-eyebrow">{reviewCase.testcase_id} · Test design</p><h2 className="text-xl font-semibold">{reviewCase.title}</h2><p>{reviewCase.description || reviewCase.purpose}</p></header>
           <details open><summary>Steps and expected results</summary><ol className="list-decimal pl-6 space-y-2">{reviewCase.steps.map((step, i) => <li key={i}><p>{step.description || step.action}</p><p>Expected result — {step.expected || "No explicit expected result recorded"}</p></li>)}</ol></details>

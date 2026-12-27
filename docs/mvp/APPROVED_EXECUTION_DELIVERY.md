@@ -90,6 +90,41 @@ without entering a username or password. The sign-in outcome, dashboard
 assertion, proxy denies, and UI provider selection were exercised with test
 doubles. A live credentialed run on either provider remains unverified.
 
+### Project Test Execution
+
+In development, set `FEATURES__PROJECT_AUTOMATION=true` alongside
+`FEATURES__TEST_GENERATION` and `FEATURES__MANUAL_TEST_RESULTS` on the API and
+worker. In **Create Test Execution**, select **Manual** or **Automated**.
+Automated executions pin the saved environment URL and revision, selected
+credential role, browser, and approved versions of up to ten cases. Start the
+run from its detail page. **Change mode** is available before an execution is
+queued or a result or snapshot is saved.
+
+Start `python -m app.workers.project_execution_worker` from the development API
+directory against the development MongoDB. Local Chrome runs on that worker
+machine using its matched browser and driver and a restricted HTTPS proxy.
+For BrowserStack, configure the provider credentials and
+`PROJECT_AUTOMATION_BROWSERSTACK_PROXIES` as a JSON object mapping exact
+environment hostnames to qualified HTTP CONNECT proxies. Verify each proxy's
+destination rules and provider log masking with synthetic data before it is
+made available. The picker lists browsers configured for the selected environment.
+
+The browser contract supports public HTTPS environment URLs, opening the
+saved URL, signing in through a single same-origin POST form using a saved
+role, clicking an explicitly named control, and checking a login form, exact
+title, or exact visible heading. For example, “Open the environment URL”
+can expect “The login form is visible,” and “Click "Continue"” can expect
+“"Review" heading is visible.” Unsupported actions, cleanup, or expectations
+are marked **Needs review** before running. Each case gets its own browser
+session. The development worker processes eligible cases one at a time
+and reports step results in the same execution. Uncertain actions are never
+replayed.
+
+The credential-free Local Chrome smoke used the saved public OrangeHRM login
+URL, verified the login form, and confirmed browser cleanup. Live gated
+BrowserStack execution and real sign-in credentials were not used for this
+verification.
+
 ### Existing workflow admission
 
 The preview stays `execution_ready=false` and keeps restrictive

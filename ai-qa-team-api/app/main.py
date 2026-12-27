@@ -23,13 +23,14 @@ from app.routes import billing_routes
 from app.services import approved_visual_execution
 from app.services.visual_batch_service import visual_batches
 from app.services.customer_deletion_fence import CustomerDeletionFence
+from app.services.project_browser_plan import available as project_automation_available
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if settings.features.platform_customer_deletion and any((
         settings.features.native_execution, settings.features.approved_visual_run_execution,
         settings.features.visual_runner_lab, settings.features.visual_runner_batches,
-        settings.features.approved_workflow_worker, settings.features.orangehrm_automation,
+        settings.features.approved_workflow_worker, settings.features.orangehrm_automation, settings.features.project_automation,
         settings.features.knowledge_media_processing,
     )):
         raise RuntimeError("Disable background execution features before starting customer deletion maintenance.")
@@ -159,7 +160,7 @@ app.include_router(product_knowledge_routes.router)
 @app.get("/features", response_model=dict[str, bool], tags=["Features"])
 async def get_features(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return settings.features.model_dump()
+    return {**settings.features.model_dump(), "project_automation": project_automation_available()}
 
 
 @app.get("/")

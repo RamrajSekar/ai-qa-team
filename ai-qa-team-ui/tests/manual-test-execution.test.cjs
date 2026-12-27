@@ -3,20 +3,24 @@ const {test,before,after}=require('node:test');const assert=require('node:assert
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');const {mkdirSync}=require('node:fs');
 const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3123';let browser;
 before(async()=>{browser=await chromium.launch({channel:'msedge',headless:true});});after(async()=>browser?.close());
-async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="failed",automation=false,openExecution=false}={}){
+async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="failed",automation=false,openExecution=false,projectAutomation=false}={}){
  const context=await browser.newContext({colorScheme:"light"});t.after(()=>context.close());await context.addCookies([{name:'access_token',value:'synthetic-only',url:base}]);
  const cases=[{testcase_id:'TC1',project_id:'P1',scenario_id:'SC1',title:'Save a draft',status:'draft',created_by:'fixture@example.test',steps:[{action:'Click Save',expected:'Draft saved'}]},{testcase_id:'TC2',project_id:'P1',scenario_id:'SC1',title:'Reject missing name',status:'draft',steps:[{action:'Save blank',expected:'Name required'}]}];
  const procedure=[{instruction:'Click Save',expected:'Draft saved'}];
  if(openExecution)procedure.push({instruction:'Open saved orders',expected:'Orders opened'},{instruction:'Read the list',expected:'Draft visible'});
  const approved=id=>({version_id:(id==='TC1'?'a':'b').repeat(32),case:{title:cases.find(x=>x.testcase_id===id).title,preconditions:['The draft is open'],procedure,assertions:['Draft saved appears']},expectations:[...procedure.map((step,index)=>({id:`step:${index}`,text:step.expected})),{id:'assertion:0',text:'Draft saved appears'}]});
  let manifest=failedExecution||openExecution?{title:'Release 2 regression',release_cycle:'Release 2 / Cycle A',mode:'manual',cases:[{testcase_id:'TC1',specification:{version_id:'a'.repeat(32),case:approved('TC1').case}}]}:null;
+ let projectRunStarted = false;
+ const executionId = 'e'.repeat(32);
+ const executionPath = '/projects/P1/test-results/executions/' + executionId;
+ const qaEnvironment = {env_id:'E1',name:'QA environment',base_url:'https://qa.example.com/sign-in',roles:['QA'],browsers:['local','browserstack']};
  const results=failedExecution?[{run_id:'f'.repeat(32),execution_id:'e'.repeat(32),testcase_id:'TC1',verdict:resultVerdict,actual_result:'Confirmation absent',mode:'manual',lifecycle:'completed',recorded_at:'2026-11-13',specification:{version_id:'a'.repeat(32),case:approved('TC1').case}}]:[];const calls=[];const bugs=[];
  const bugDraft={title:'Failure: Save a draft',summary:'Reported confirmation absent',steps:['Click Save'],expected_result:'Draft saved',actual_result:'Confirmation absent',context:'Release 2',missing_information:['Severity not supplied']};
  await context.route('http://feature-api.test/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname;calls.push({path,method:req.method(),body:req.postData() && !path.includes('/snapshots')?req.postDataJSON():null});
   const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,PATCH,DELETE,OPTIONS'};
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});let json=[];
-  if(path==='/features')json={manual_test_results:true,automation_execution_ui:automation,test_generation:true,scenario_generation:true,story_management:true,reusable_workflows:true,test_execution_ui:automation,approved_visual_run_admission:automation,visual_runner_lab:true};
+  if(path==='/features')json={manual_test_results:true,automation_execution_ui:automation,project_automation:projectAutomation,test_generation:true,scenario_generation:true,story_management:true,reusable_workflows:true,test_execution_ui:automation,approved_visual_run_admission:automation,visual_runner_lab:true};
   if(path==='/auth/me')json={user:{email:'fixture@example.test',name:'Fixture',onboarding:{onboarding_status:'completed'},subscription:{usage:{},limits:{}}}};
   if(path==='/projects')json=[{project_id:'P1',name:'Synthetic project',current_user_role:'ADMIN'}];
   if(path==='/testcases/project-list'||path==='/testcases/testcases')json=cases;
@@ -30,7 +34,30 @@ async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="fa
    if(req.method()==='POST'){const body=req.postDataJSON();assert.equal(body.release_cycle,'Release 2 / Cycle A');assert.equal(body.cases.length,2);assert.equal(body.mode,undefined);manifest={title:body.title,release_cycle:body.release_cycle,mode:'manual',environment:null,cases:body.cases.map(item=>({testcase_id:item.testcase_id,specification:{version_id:item.version_id,case:approved(item.testcase_id).case}}))};json={execution_id:'e'.repeat(32)};}
    else json={records:manifest?[{execution_id:'e'.repeat(32),title:manifest.title,release_cycle:manifest.release_cycle,case_count:2,completed_count:results.length,lifecycle:results.length===2?'completed':results.length?'in_progress':'not_started',result_counts:{passed:results.filter(r=>r.verdict==='passed').length,failed:results.filter(r=>r.verdict==='failed').length,not_run:2-results.length},created_at:'2026-11-13T12:00:00Z'}]:[],has_more:false};
   }
-  if(path==='/projects/P1/test-results/executions/'+'e'.repeat(32))json={execution_id:'e'.repeat(32),manifest,lifecycle:results.length===2?'completed':'in_progress',completed_count:results.length,results,expectations:{TC1:approved('TC1').expectations,TC2:approved('TC2').expectations}};
+  if(path==='/projects/P1/test-results/automation-environments') json=[qaEnvironment];
+  if(path==='/projects/P1/test-results/executions/automated' && req.method()==='POST'){
+   const body=req.postDataJSON();
+   manifest={title:body.title,release_cycle:body.release_cycle,mode:'automated',browser:body.browser,environment:qaEnvironment,
+    cases:body.cases.map(item=>({testcase_id:item.testcase_id,issues:[],specification:{version_id:item.version_id,case:approved(item.testcase_id).case}}))};
+   json={execution_id:executionId};
+  }
+  if(path===executionPath+'/mode' && req.method()==='PATCH'){
+   const body=req.postDataJSON();
+   manifest={...manifest,mode:body.mode,browser:body.browser,environment:qaEnvironment};
+   json={execution_id:executionId,mode:body.mode};
+  }
+  if(path===executionPath+'/start' && req.method()==='POST'){ projectRunStarted=true; json={lifecycle:'queued'}; }
+  if(path===executionPath){
+   json={execution_id:executionId,manifest,lifecycle:results.length===2?'completed':'in_progress',completed_count:results.length,results,expectations:{TC1:approved('TC1').expectations,TC2:approved('TC2').expectations}};
+   if(projectAutomation)json.can_change_mode=!projectRunStarted;
+   if(manifest?.mode==='automated'){
+    json.manifest_digest='d'.repeat(64);
+    json.can_run=true;
+    json.lifecycle=projectRunStarted?'completed':'not_started';
+    json.completed_count=projectRunStarted?manifest.cases.length:0;
+    json.case_runs=manifest.cases.map(()=>projectRunStarted?{verdict:'passed',checks:{'step:0':'passed'}}:{verdict:null,checks:{}});
+   }
+  }
   const match=path.match(/^\/projects\/P1\/test-results\/cases\/(TC[12])$/);
   if(match){const id=match[1];if(req.method()==='POST'){const body=req.postDataJSON();if(body.verdict==='passed')assert.deepEqual(body.verified_expectation_ids,['step:0','assertion:0']);const row={...body,run_id:String(results.length+1).repeat(32),testcase_id:id,mode:'manual',lifecycle:'completed',recorded_at:'2026-11-13T12:00:00Z',executor_id:'fixture',executor_display_name:'Fixture Tester',specification:{version_id:body.version_id,case:approved(id).case}};results.push(row);json=row;}else json={eligible_version:approved(id),reason:null,records:results.filter(x=>x.testcase_id===id),has_more:false,environments:[]};}
   return route.fulfill({headers,json});
@@ -38,6 +65,37 @@ async function fixture(t,{inReview=false,failedExecution=false,resultVerdict="fa
  const page=await context.newPage();page.setDefaultTimeout(30000);page.setDefaultNavigationTimeout(90000);const errors=[];page.on('pageerror',e=>errors.push(e.message));t.after(()=>assert.deepEqual(errors,[]));return{page,calls,results};
 }
 async function shot(page,name){if(process.env.MANUAL_UI_EVIDENCE){mkdirSync(process.env.MANUAL_UI_EVIDENCE,{recursive:true});await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`${process.env.MANUAL_UI_EVIDENCE}/${name}.png`,fullPage:true});}}
+
+test('select mode at creation, change it on the same saved execution, and lock it after start',async t=>{
+ const {page,calls}=await fixture(t,{projectAutomation:true});
+ await page.goto(base+'/projects/P1/testcases');
+ await page.getByLabel('Select TC1',{exact:true}).check();
+ await page.getByLabel('Select TC2',{exact:true}).check();
+ await page.getByRole('button',{name:'Create Test Execution',exact:true}).click();
+ await page.getByLabel('Execution title').fill('Project browser smoke');
+ await page.getByLabel('Release / Cycle details').fill('Release 2 / Cycle A');
+ const mode=page.getByLabel('Mode',{exact:true});
+ assert.equal(await mode.inputValue(),'manual');
+ await mode.selectOption('automated');
+ await page.getByLabel('Project environment',{exact:true}).selectOption('E1');
+ await page.getByLabel('Browser',{exact:true}).selectOption('browserstack');
+ await page.getByRole('button',{name:'Create automated execution',exact:true}).click();
+ await page.getByText('Automated · BrowserStack · 0/2 cases evaluated',{exact:true}).waitFor();
+ const executionUrl=page.url();
+ await page.getByRole('button',{name:'Change mode',exact:true}).click();
+ await page.getByRole('button',{name:'Save mode',exact:true}).click();
+ await page.getByRole('region',{name:'Execution cases',exact:true}).waitFor();
+ assert.equal(page.url(),executionUrl);
+ await page.getByRole('button',{name:'Change mode',exact:true}).click();
+ await page.getByLabel('Project environment',{exact:true}).selectOption('E1');
+ await page.getByLabel('Browser',{exact:true}).selectOption('local');
+ await page.getByRole('button',{name:'Save mode',exact:true}).click();
+ await page.getByText('Automated · Local Chrome · 0/2 cases evaluated',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Run automation',exact:true}).click();
+ await page.getByText('Automated · Local Chrome · 2/2 cases evaluated',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Change mode',exact:true}).count(),0);
+ assert.deepEqual(calls.filter(call=>call.method==='PATCH'&&call.path.endsWith('/mode')).map(call=>call.body.mode),['manual','automated']);
+});
 
 test('select approved cases, create Release/Cycle execution, record and retain separate results',async t=>{
  const{page,calls,results}=await fixture(t);await page.goto(base+'/projects/P1/testcases');await page.getByRole('button',{name:'Save a draft',exact:true}).waitFor();
