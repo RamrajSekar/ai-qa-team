@@ -18,6 +18,7 @@ class FeatureFlags(BaseModel):
     automation_execution_ui: bool = False
     automation_preview: bool = False
     orangehrm_automation: bool = False
+    project_automation: bool = False
     account_invitation_email: bool = False
     test_execution_ui: bool = False
     separate_ai_allowances: bool = False
@@ -205,6 +206,7 @@ class Settings(BaseSettings):
     browserstack_username: str | None = None
     browserstack_access_key: str | None = None
     orangehrm_browserstack_proxy: str | None = None
+    project_automation_browserstack_proxies: dict[str, str] = Field(default_factory=dict)
 
     session_secret_key: str
     jwt_secret_key: str

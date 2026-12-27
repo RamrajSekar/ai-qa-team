@@ -27,7 +27,7 @@ function ExecutionRouter() {
   const preview = enabled("automation_preview", "test_generation") && <AutomationPreview key={projectId} projectId={projectId} />;
   if (enabled("manual_test_results", "test_generation")) return <>
     <ManualExecutions key={`${projectId}:${executionId || "list"}`} projectId={projectId} executionId={executionId} />
-    {!executionId && preview}
+    {!executionId && !enabled("project_automation") && preview}
     {enabled("automation_execution_ui", "test_execution_ui", "test_generation", "approved_visual_run_admission") && <details onToggle={event => setAutomationOpen(event.currentTarget.open)}><summary>Automation setup</summary>{automationOpen && <ExecutionWorkspace key={projectId} projectId={projectId} />}</details>}
   </>;
   if (preview && !enabled("automation_execution_ui", "test_execution_ui", "test_generation", "approved_visual_run_admission")) return preview;

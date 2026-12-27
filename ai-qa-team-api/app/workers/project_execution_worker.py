@@ -1,0 +1,222 @@
+"""Development worker for project-defined browser test executions."""
+import asyncio
+import argparse
+from datetime import datetime, timedelta, timezone
+import hmac
+import re
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+from app.config import settings
+from app.services.approved_visual_run import digest
+from app.services.automated_executions import EXECUTIONS, browser_configured, utcnow
+from app.services.project_browser_plan import POLICY, compile_case, require_available, target_host
+from app.services.secrets.environment_secrets import read_secrets
+from app.services.test_results import TestResults
+from app.workers.approved_workflow_worker import SLOT, Stopped, authorize, close_remote
+from app.workers.orangehrm_automation_worker import OrangeHRMWorker
+
+
+RUNNER = Path(__file__).resolve().parents[3] / "visual-runner" / "project_browser.py"
+
+
+def check_ids(plan):
+    return {f"{prefix}:{index}" for prefix, name in (("step", "steps"), ("assertion", "assertions"))
+            for index in range(len(plan[name]))}
+
+
+def pending_outcomes(rows, verdict, reason):
+    return [case if case["verdict"] else {"verdict": verdict, "checks": {}, "reason": reason} for case in rows]
+
+
+async def private_payload(db, row, case):
+    project = row["project_id"]
+    manifest = row["manifest"]
+    if not hmac.compare_digest(row["manifest_digest"], digest([project, manifest], settings.jwt_secret_key.encode())):
+        raise HTTPException(409, "Execution approval changed.")
+    await authorize(db, row, admin_only=True)
+    version, _ = await TestResults(db).eligible(project, case["testcase_id"])
+    if not version or any(version.get(key) != case["specification"][key] for key in ("version_id", "content_digest")):
+        raise HTTPException(409, "The test case approval changed.")
+    saved = manifest["environment"]
+    env = await db["environments"].find_one({"project_id": project, "env_id": saved["env_id"],
+        "revision": saved["revision"], "base_url": saved["base_url"]})
+    if not env:
+        raise HTTPException(409, "The saved environment changed.")
+    url = saved["base_url"]
+    host = target_host(url)
+    browser = manifest["browser"]
+    if not browser_configured(browser, host):
+        raise HTTPException(409, "The browser is unavailable for this environment.")
+    plan, issues = compile_case(version["case"], url, host, manifest["credential_role"])
+    if issues or plan != case["plan"]:
+        raise HTTPException(409, "Review the case before running automation.")
+    payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": browser}
+    if any(step["action"]["kind"] == "sign_in" for step in plan["steps"]):
+        role = manifest["credential_role"]
+        credential = next((item for item in env.get("credentials", []) if item.get("role") == role
+                           and item.get("credential_id") == manifest["credential_id"]), None)
+        password = read_secrets(env)["passwords"].get(role.strip().lower()) if credential else None
+        if not credential or not credential.get("username") or not password:
+            raise HTTPException(409, "Save credentials for the selected role.")
+        payload["credentials"] = {"username": credential["username"], "password": password}
+    if browser == "local":
+        payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver)
+    else:
+        payload["provider"] = {"username": settings.browserstack_username, "access_key": settings.browserstack_access_key,
+                               "proxy": settings.project_automation_browserstack_proxies[host]}
+    return payload
+
+
+class ProjectExecutionWorker:
+    def __init__(self, db):
+        self.db = db
+        self.rows = db[EXECUTIONS]
+        self.slots = db["approved_visual_execution_slots"]
+
+    async def reconcile_remote(self, execution_id):
+        require_available()
+        if not re.fullmatch(r"[0-9a-f]{32}", execution_id):
+            raise ValueError("Invalid execution ID.")
+        row = await self.rows.find_one({"execution_id": execution_id, "schema_version": POLICY,
+            "manifest.browser": "browserstack", "lifecycle": {"$in": ["cancelled", "completed"]}})
+        if not row or not row.get("remote_session_id") or not row.get("execution_token"):
+            return False
+        lease = {"_id": SLOT, "run_id": execution_id, "token": row["execution_token"]}
+        if not await self.slots.find_one(lease) or not await close_remote(row["remote_session_id"]):
+            return False
+        await self.slots.delete_one(lease)
+        return True
+
+    async def once(self):
+        require_available()
+        now = utcnow()
+        stale = await self.rows.find_one({"schema_version": POLICY, "lifecycle": {"$in": ["running", "cancelling"]},
+                                          "lease_expires_at": {"$lte": now}})
+        if stale:
+            scope = {"_id": stale["_id"], "execution_token": stale["execution_token"], "lifecycle": stale["lifecycle"]}
+            await self.rows.update_one(scope, {"$set": {"lifecycle": "completed",
+                "case_runs": pending_outcomes(stale["case_runs"], "needs_review", "Worker interrupted. Verify browser cleanup.")}})
+        for browser, slot_id in (("local", "orangehrm-pilot-local-v1"), ("browserstack", SLOT)):
+            row = await self.rows.find_one({"schema_version": POLICY, "lifecycle": "queued", "manifest.browser": browser},
+                                           sort=[("queued_at", 1), ("_id", 1)])
+            if row and await self.run_case(row, slot_id, now):
+                return True
+        return False
+
+    async def run_case(self, row, slot_id, now):
+        index = next((index for index, case in enumerate(row["case_runs"]) if case["verdict"] is None), None)
+        if index is None:
+            return False
+        token = uuid4().hex
+        lease = {"_id": slot_id, "run_id": row["execution_id"], "token": token}
+        fence = {"_id": row["_id"], "project_id": row["project_id"], "execution_token": token}
+        await self.slots.delete_one({"_id": slot_id, "expires_at": {"$lte": now}})
+        try:
+            await self.slots.insert_one({**lease, "expires_at": now + timedelta(seconds=30)})
+        except DuplicateKeyError:
+            return False
+        active = None
+        cleanup = True
+        reason = None
+        checks = {}
+        remote = None
+        interrupted = False
+
+        async def checkpoint():
+            require_available()
+            if not await self.rows.find_one({**fence, "lifecycle": "running"}) or not await self.slots.find_one(lease):
+                raise Stopped()
+
+        async def session_event(identity):
+            nonlocal remote
+            remote = identity
+            await self.rows.update_one(fence, {"$set": {"remote_session_id": identity}})
+
+        try:
+            active = await self.rows.find_one_and_update(
+                {"_id": row["_id"], "lifecycle": "queued", f"case_runs.{index}.verdict": None},
+                {"$set": {"lifecycle": "running", "execution_token": token,
+                          "lease_expires_at": now + timedelta(seconds=160), "remote_session_id": None}},
+                return_document=ReturnDocument.AFTER)
+            if not active:
+                return False
+            payload = await private_payload(self.db, active, active["manifest"]["cases"][index])
+            keys = check_ids(payload["plan"])
+            held = await self.slots.update_one({**lease, "expires_at": {"$gt": utcnow()}},
+                {"$set": {"expires_at": datetime(9999, 1, 1, tzinfo=timezone.utc)}})
+            if not held.matched_count:
+                raise Stopped()
+            await checkpoint()
+            cleanup = False
+            async with asyncio.timeout(90):
+                checks, cleanup = await OrangeHRMWorker.execute(payload, checkpoint, session_event,
+                                                               runner=RUNNER, check_keys=keys)
+        except asyncio.CancelledError:
+            interrupted = True
+            reason = "Worker interrupted. Browser actions are never replayed."
+            raise
+        except Stopped:
+            interrupted = True
+            reason = "Run stopped. Browser actions are never replayed."
+        except HTTPException:
+            reason = "The approved case, environment, access, or browser configuration changed."
+        except Exception:
+            reason = "The worker could not confirm the browser result."
+        finally:
+            if not cleanup and remote:
+                cleanup = await close_remote(remote)
+            if active:
+                cases = list(active["case_runs"])
+                if not cleanup:
+                    verdict = "needs_review"
+                    reason = "Browser cleanup could not be confirmed."
+                elif checks and all(result == "passed" for result in checks.values()):
+                    verdict = "passed"
+                elif "failed" in checks.values():
+                    verdict = "failed"
+                elif "needs_review" in checks.values() or interrupted:
+                    verdict = "needs_review"
+                else:
+                    verdict = "blocked"
+                cases[index] = {"verdict": verdict, "checks": checks, "reason": reason}
+                if not cleanup or interrupted:
+                    cases = pending_outcomes(cases, "needs_review", "Execution stopped before this case started.")
+                next_state = "queued" if any(case["verdict"] is None for case in cases) else "completed"
+                await self.rows.update_one({**fence, "lifecycle": "running"},
+                    {"$set": {"lifecycle": next_state, "case_runs": cases}})
+                cancelled = list(active["case_runs"])
+                cancelled[index] = {"verdict": "cancelled", "checks": checks, "reason": reason}
+                await self.rows.update_one({**fence, "lifecycle": "cancelling"}, {"$set": {
+                    "lifecycle": "cancelled", "case_runs": pending_outcomes(cancelled, "cancelled", "Execution cancelled."),
+                }})
+            if cleanup:
+                await self.slots.delete_one(lease)
+        return active is not None
+
+
+async def main(reconcile_remote=None):
+    from app.db.connection import db
+    worker = ProjectExecutionWorker(db)
+    if reconcile_remote:
+        if not await worker.reconcile_remote(reconcile_remote):
+            raise RuntimeError("Browser cleanup was not confirmed.")
+        print("Browser cleanup confirmed.", flush=True)
+        return
+    while True:
+        await worker.once()
+        await asyncio.sleep(0.5)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--reconcile-remote", help="Confirm cleanup of a stopped BrowserStack session")
+    args = parser.parse_args()
+    try:
+        asyncio.run(main(args.reconcile_remote))
+    except (KeyboardInterrupt, Exception):
+        raise SystemExit("Project automation worker stopped. Check Test Execution for status.") from None

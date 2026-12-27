@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { apiFetch } from "@/utils/api";
 
 export type FeatureName =
-  | "automation_preview" | "orangehrm_automation"
+  | "automation_preview" | "orangehrm_automation" | "project_automation"
   | "jira_story_import"
   | "knowledge_ask"
   | "knowledge_uploads" | "knowledge_media_processing" | "knowledge_image_interpretation"

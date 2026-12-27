@@ -1,6 +1,7 @@
 """Manual result/execution API checks with auth/Mongo doubles. No model/browser/network calls."""
 import asyncio
 from copy import deepcopy
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import httpx
@@ -21,7 +22,30 @@ class Cursor:
 class Collection(design_fixture.Collection):
     @staticmethod
     def matches(doc,query):
-        return all((doc.get(key) in value['$in'] if isinstance(value,dict) and '$in' in value else doc.get(key)==value) for key,value in query.items())
+        for key, expected in query.items():
+            actual = doc
+            for part in key.split("."):
+                actual = actual.get(part) if isinstance(actual, dict) else None
+            if isinstance(expected, dict) and "$in" in expected:
+                if actual not in expected["$in"]:
+                    return False
+            elif isinstance(expected, dict) and "$ne" in expected:
+                if actual == expected["$ne"]:
+                    return False
+            elif actual != expected:
+                return False
+        return True
+
+    async def update_one(self, query, update, *, upsert=False):
+        if "$push" not in update:
+            return await super().update_one(query, update, upsert=upsert)
+        row = next((item for item in self.docs if self.matches(item, query)), None)
+        if row is None:
+            return SimpleNamespace(matched_count=0)
+        row.update(deepcopy(update["$set"]))
+        for key, operation in update["$push"].items():
+            row[key] = [*row.get(key, []), *operation["$each"]][operation["$slice"]:]
+        return SimpleNamespace(matched_count=1)
     @staticmethod
     def project(doc,projection):
         return {key:value for key,value in doc.items() if projection is None or key=='_id' or projection.get(key) or any(field.startswith(key+".") for field in projection)}
@@ -55,6 +79,48 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
     async def record(self,**fields): return await self.client.post(self.base+'/cases/TC1',json={**self.payload,**fields})
     async def create_execution(self,**fields):
         return await self.client.post(self.base+'/executions',json={'title':'Release checks','release_cycle':'Release 2 / Cycle A','cases':[{'testcase_id':'TC1','version_id':self.version['version_id']}],'idempotency_key':'e'*32,**fields})
+
+    async def test_saved_execution_can_change_mode_until_it_starts(self):
+        await self.create_execution()
+        execution = self.db["manual_test_executions"].docs[0]
+        path = self.base + "/executions/" + execution["execution_id"]
+        self.db["manual_test_snapshots"] = Collection()
+        self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2)
+        version = {"version_id": self.version["version_id"], "content_digest": "approved-digest", "case": {
+            "title": "Open the login form",
+            "procedure": [{"instruction": "Open the environment URL", "expected": "The login form is visible"}],
+        }}
+        with (patch.object(routes, "require_project_admin", routes.require_project_member),
+              patch.object(settings.features, "project_automation", True),
+              patch.object(settings, "app_env", "test"),
+              patch.object(settings, "visual_runner_python", "python"),
+              patch.object(settings, "visual_runner_chrome", "chrome"),
+              patch.object(settings, "visual_runner_driver", "driver"),
+              patch.object(TestResults, "eligible", return_value=(version, None))):
+            select = {"mode": "automated", "environment_id": "E1", "browser": "local"}
+            changed = await self.client.patch(path + "/mode", json=select)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertEqual(changed.json()["execution_id"], execution["execution_id"])
+            detail = (await self.client.get(path)).json()
+            self.assertEqual(detail["manifest"]["environment"]["base_url"], "https://qa.example.com/login")
+            self.assertNotIn("credentials", detail["manifest"]["environment"])
+            self.assertEqual(detail["manifest"]["mode"], "automated")
+            self.assertEqual((await self.record(execution_id=execution["execution_id"])).status_code, 409)
+            self.assertEqual((await self.client.patch(path + "/mode", json={"mode": "manual"})).status_code, 200)
+            self.assertEqual((await self.client.get(path)).json()["manifest"]["mode"], "manual")
+            self.assertEqual((await self.client.patch(path + "/mode", json=select)).status_code, 200)
+            stale = await self.client.post(path + "/start", json={"manifest_digest": "0" * 64})
+            self.assertEqual(stale.status_code, 409)
+            started = await self.client.post(path + "/start", json={"manifest_digest": execution["manifest_digest"]})
+            self.assertEqual(started.json()["lifecycle"], "queued")
+            self.assertEqual((await self.client.patch(path + "/mode", json={"mode": "manual"})).status_code, 409)
+            self.assertEqual(len(self.db["manual_test_executions"].docs), 1)
+
+    async def test_manual_result_locks_mode(self):
+        created = await self.create_execution()
+        execution_id = created.json()["execution_id"]
+        self.assertEqual((await self.record(execution_id=execution_id, environment_id=None)).status_code, 201)
+        self.assertTrue(self.db["manual_test_executions"].docs[0]["mode_locked"])
     async def test_results_are_append_only_and_do_not_edit_specification(self):
         before=deepcopy(self.db['test_design_documents'].docs)
         self.assertEqual((await self.record()).status_code,201)

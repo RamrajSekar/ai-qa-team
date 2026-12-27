@@ -7,6 +7,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.models.test_result import TestResult
 from app.services.approved_visual_run import digest
+from app.services.project_browser_plan import available as project_automation_available
 from app.services.test_design_review import TestDesignReview
 
 
@@ -131,16 +132,33 @@ class TestResults:
 
     async def execution(self, project, execution_id):
         execution = await self.db["manual_test_executions"].find_one({"project_id": project, "execution_id": execution_id})
-        if not execution: raise HTTPException(404, "Manual execution not found in this project.")
+        if not execution: raise HTTPException(404, "Test execution not found in this project.")
+        if execution["manifest"].get("mode") == "automated":
+            if not project_automation_available():
+                raise HTTPException(404, "Test execution not found in this project.")
+            from app.services.automated_executions import summarize
+            _, completed = summarize(execution)
+            manifest = {key: value for key, value in execution["manifest"].items() if key != "credential_id"}
+            manifest["cases"] = [{key: value for key, value in case.items() if key != "plan"}
+                                 for case in manifest["cases"]]
+            return {"execution_id": execution_id, "manifest": manifest, "results": [],
+                    "manifest_digest": execution["manifest_digest"],
+                    "case_runs": execution["case_runs"], "completed_count": completed, "lifecycle": execution["lifecycle"],
+                    "mode_locked": bool(execution.get("mode_locked") or execution.get("dispatch_requested_by"))}
         records = await self.db["test_results"].find({"project_id": project, "execution_id": execution_id}).limit(10).to_list(10)
         public = {key: execution[key] for key in ("execution_id", "schema_version", "project_id", "manifest", "manifest_digest", "created_by", "created_at")}
         count = len(records)
         public.update({"results": [self.public(row) for row in records], "expectations": {item["testcase_id"]: expectations(item["specification"]["case"]) for item in execution["manifest"]["cases"]}, "completed_count": count,
                        "lifecycle": "completed" if count == len(execution["manifest"]["cases"]) else "in_progress"})
+        if project_automation_available():
+            public["mode_locked"] = bool(count or execution.get("mode_locked"))
         return public
 
     async def executions(self, project, skip):
-        rows = await self.db["manual_test_executions"].find({"project_id": project}).sort([("created_at", -1), ("_id", -1)]).skip(skip).limit(21).to_list(21)
+        query = {"project_id": project}
+        if not project_automation_available():
+            query["manifest.mode"] = "manual"
+        rows = await self.db["manual_test_executions"].find(query).sort([("created_at", -1), ("_id", -1)]).skip(skip).limit(21).to_list(21)
         page = rows[:20]
         ids = [row["execution_id"] for row in page]
         # At most 20 executions x 10 selected cases; one scoped, projected read.
@@ -150,6 +168,13 @@ class TestResults:
         records = []
         for row in page:
             cases = {item["testcase_id"] for item in row["manifest"]["cases"]}
+            if row["manifest"].get("mode") == "automated":
+                from app.services.automated_executions import summarize
+                counts, count = summarize(row)
+                records.append({"execution_id": row["execution_id"], "title": row["manifest"]["title"],
+                    "release_cycle": row["manifest"]["release_cycle"], "mode": "automated", "case_count": len(cases),
+                    "completed_count": count, "result_counts": counts, "lifecycle": row["lifecycle"], "created_at": row["created_at"]})
+                continue
             outcomes = {item["testcase_id"]: item["verdict"] for item in results
                         if item["execution_id"] == row["execution_id"] and item["testcase_id"] in cases}
             counts = {verdict: sum(value == verdict for value in outcomes.values())
@@ -178,6 +203,8 @@ class TestResults:
         execution = None
         if payload.execution_id:
             execution = await self.execution(project, payload.execution_id)
+            if execution["manifest"].get("mode") == "automated":
+                raise HTTPException(409, "This execution records browser results only.")
             pinned = next((item for item in execution["manifest"]["cases"] if item["testcase_id"] == case), None)
             if not pinned or pinned["specification"]["version_id"] != payload.version_id: raise HTTPException(409, "This case/version is not in the selected execution.")
             spec = pinned["specification"]
@@ -207,6 +234,14 @@ class TestResults:
             specification=spec, environment=environment, executor_id=actor, executor_display_name=actor_name[:240] if actor_name else None,
             recorded_at=datetime.now(timezone.utc).isoformat()).model_dump(
                 exclude={"step_results"} if payload.step_results is None else set())
+        if execution:
+            from pymongo import ReturnDocument
+            locked = await self.db["manual_test_executions"].find_one_and_update(
+                {"project_id": project, "execution_id": payload.execution_id, "manifest.mode": "manual",
+                 "manifest_digest": execution["manifest_digest"]},
+                {"$set": {"mode_locked": True}}, return_document=ReturnDocument.AFTER)
+            if not locked:
+                raise HTTPException(409, "The execution mode changed. Refresh before recording results.")
         try:
             await self.db["test_results"].insert_one({"_id": key, "request_digest": fingerprint, **result})
         except DuplicateKeyError:

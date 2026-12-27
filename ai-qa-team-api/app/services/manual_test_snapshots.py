@@ -6,6 +6,7 @@ from io import BytesIO
 
 from fastapi import HTTPException
 from PIL import Image
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.services.approved_visual_run import digest
@@ -43,7 +44,8 @@ class ManualTestSnapshots:
 
     async def check_parent(self):
         execution = {key: self.scope[key] for key in ("project_id", "execution_id")}
-        if not await self.db["manual_test_executions"].find_one(execution, {"_id": 1}):
+        parent = await self.db["manual_test_executions"].find_one(execution, {"_id": 1, "manifest.mode": 1})
+        if not parent or parent.get("manifest", {}).get("mode") == "automated":
             raise HTTPException(404, "Manual execution not found in this project.")
         if self.scope["run_id"] and not await self.db["test_results"].find_one(
             {**self.scope, "mode": "manual", "lifecycle": {"$in": ["completed", "cancelled"]}}, {"_id": 1}
@@ -56,6 +58,11 @@ class ManualTestSnapshots:
 
     async def add(self, data, media_type):
         data, width, height = sanitize_snapshot(data, media_type)
+        execution = {key: self.scope[key] for key in ("project_id", "execution_id")}
+        locked = await self.db["manual_test_executions"].find_one_and_update(
+            {**execution, "manifest.mode": "manual"}, {"$set": {"mode_locked": True}}, return_document=ReturnDocument.AFTER)
+        if not locked:
+            raise HTTPException(409, "The execution mode changed. Refresh before attaching evidence.")
         snapshot_id = sha256(data).hexdigest()
         metadata = {
             "snapshot_id": snapshot_id, "media_type": media_type, "size_bytes": len(data),
