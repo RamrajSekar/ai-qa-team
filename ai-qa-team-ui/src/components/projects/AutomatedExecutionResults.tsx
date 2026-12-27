@@ -20,7 +20,7 @@ export interface AutomatedExecution {
   case_runs: CaseRun[];
   manifest: {
     title: string; release_cycle: string; mode: "automated"; browser: string;
-    environment: { name?: string; env_type?: string; env_id: string; base_url: string };
+    environment: { name?: string; env_type?: string; env_id: string; base_url: string; headed?: boolean };
     cases: Case[];
   };
 }
@@ -81,6 +81,9 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
       <p className="whitespace-pre-wrap">Release / Cycle: {manifest.release_cycle}</p>
       <p>Automated · {manifest.browser === "local" ? "Local Chrome" : "BrowserStack"} · {checkedCases}/{manifest.cases.length} cases with step results{attentionCases > 0 ? ` · ${attentionCases} need attention` : ""}</p>
       <p className="break-all">{manifest.environment.name || manifest.environment.env_type || manifest.environment.env_id} · {manifest.environment.base_url}</p>
+      {manifest.browser === "local" && <p className="workspace-metadata">
+        {manifest.environment.headed ? "Visible Chrome window on the worker’s desktop" : "Headless Chrome"}
+      </p>}
       {execution.lifecycle === "queued" && manifest.browser === "local" && <p>Waiting for the Local Chrome worker to pick up this execution.</p>}
       {execution.can_run && execution.lifecycle === "not_started" && <button className="workspace-button workspace-primary"
         type="button" disabled={busy} onClick={() => void control("start")}>{hasUnreadyCases ? "Run ready cases" : "Run automation"}</button>}

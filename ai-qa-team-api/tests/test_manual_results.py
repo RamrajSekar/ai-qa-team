@@ -10,6 +10,7 @@ import test_test_design_review as design_fixture
 from app.config import settings
 from app.routes import test_result_routes as routes
 from app.services.test_results import TestResults, validate_step_results
+from app.workers.project_execution_worker import private_payload
 
 class Cursor:
     def __init__(self, rows): self.rows=deepcopy(rows)
@@ -123,7 +124,7 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.db["manual_test_executions"].docs[0]["mode_locked"])
 
     async def test_production_api_can_queue_local_without_local_binaries(self):
-        self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2)
+        self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2, default_headed=True)
         version = {"version_id": self.version["version_id"], "content_digest": "approved-digest", "case": {
             "title": "Open the login form",
             "procedure": [{"instruction": "Open the environment URL", "expected": "The login form is visible"}],
@@ -138,6 +139,7 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(environments)).status_code, 403)
             settings.features.project_automation = True
             self.assertEqual((await self.client.get(environments)).json()[0]["browsers"], ["local"])
+            self.assertTrue((await self.client.get(environments)).json()[0]["default_headed"])
             request = {"title": "Release check", "release_cycle": "Cycle 1", "environment_id": "E1",
                        "browser": "local", "idempotency_key": "b" * 32,
                        "cases": [{"testcase_id": "TC1", "version_id": version["version_id"]}]}
@@ -157,6 +159,11 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(created.status_code, 201, created.text)
             execution = self.base + "/executions/" + created.json()["execution_id"]
             detail = (await self.client.get(execution)).json()
+            self.assertTrue(detail["manifest"]["environment"]["headed"])
+            row = self.db["manual_test_executions"].docs[0]
+            with (patch("app.workers.project_execution_worker.authorize"),
+                  patch("app.workers.project_execution_worker.worker_browser_configured", return_value=True)):
+                self.assertTrue((await private_payload(self.db, row, row["manifest"]["cases"][0]))["headed"])
             result = await self.client.post(execution + "/start", json={"manifest_digest": detail["manifest_digest"]})
             self.assertEqual(result.status_code, 202, result.text)
             self.assertEqual(result.json()["lifecycle"], "queued")

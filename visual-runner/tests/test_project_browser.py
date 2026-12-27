@@ -1,10 +1,12 @@
+import io
+import json
 import sys
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from project_browser import BrowserCase, LOGIN, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute
+from project_browser import BrowserCase, LOGIN, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, main
 
 
 class ControlledBrowser:
@@ -26,6 +28,22 @@ class ControlledBrowser:
 
 
 class ProjectBrowserTests(unittest.TestCase):
+    def test_local_browser_uses_pinned_visibility_and_defaults_to_headless(self):
+        for visibility, expected in (({"headed": True}, True), ({}, False)):
+            with self.subTest(visibility=visibility):
+                payload = {"operation": "project-browser-v1", "url": "https://qa.example.com/login",
+                           "host": "qa.example.com", "browser": "local", "chrome": "chrome", "driver": "driver",
+                           "plan": {"steps": [], "assertions": []}, **visibility}
+                with (patch("project_browser.sys.stdin") as stdin, patch("project_browser.PilotProxy") as proxy,
+                      patch("project_browser.threading.Thread"), patch("project_browser.DirectWebDriver") as driver,
+                      patch("project_browser.execute"), patch("project_browser.emit")):
+                    stdin.buffer = io.BytesIO(json.dumps(payload).encode())
+                    proxy.return_value.__enter__.return_value.server_address = ("127.0.0.1", 12345)
+                    main()
+                driver.assert_called_once()
+                self.assertIs(driver.call_args.args[3], expected)
+                driver.return_value.close.assert_called_once()
+
     def test_sign_in_reports_stage_and_does_not_replay_submit(self):
         rule = {"kind": "heading", "value": "Dashboard"}
         for submit_error, expected_message in (
