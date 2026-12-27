@@ -34,7 +34,7 @@ export default function Sidebar() {
     ...(enabled("story_management") ? [{ name: "Stories", icon: FileText, href: `/projects/${projectId}/stories` }] : []),
     ...(enabled("scenario_generation") ? [{ name: "Scenarios", icon: Layers, href: `/projects/${projectId}/scenarios` }] : []),
     ...(enabled("test_generation") ? [{ name: "Test Cases", icon: FileText, href: `/projects/${projectId}/testcases` }] : []),
-    ...((enabled("manual_test_results", "test_generation") || enabled("automation_execution_ui", "test_execution_ui", "test_generation", "approved_visual_run_admission")) ? [{ name: "Test Execution", icon: Zap, href: `/projects/${projectId}/test-execution` }] : []),
+    ...((enabled("manual_test_results", "test_generation") || enabled("automation_preview", "test_generation") || enabled("automation_execution_ui", "test_execution_ui", "test_generation", "approved_visual_run_admission")) ? [{ name: "Test Execution", icon: Zap, href: `/projects/${projectId}/test-execution` }] : []),
     { name: "Environments", icon: FolderOpen, href: `/projects/${projectId}/environments` },
     ...(enabled("repository_ui", "repository_discovery", "test_registry") ? [{ name: "Repositories", icon: GitBranch, href: `/projects/${projectId}/repositories` }] : []),
     ...(ready && !failed && !enabled("customer_accounts") && project?.current_user_role === "ADMIN" ? [{ name: "Team", icon: Users, href: `/projects/${projectId}/settings/team` }] : []),

@@ -18,7 +18,7 @@ NAVIGATION_READ_SECONDS = PAGE_LOAD_MILLISECONDS / 1000 + 2  # Allow the driver'
 
 
 class DirectWebDriver:
-    def __init__(self, chrome: str, driver: str, sample_url: str, headed: bool, workspace: Path, check, diagnostic=None, telemetry=None, tree_factory=WindowsProcessTree):
+    def __init__(self, chrome: str, driver: str, sample_url: str, headed: bool, workspace: Path, check, diagnostic=None, telemetry=None, tree_factory=WindowsProcessTree, *, verbose=True):
         self.check, self.sample_url = check, sample_url
         self.diagnostic = diagnostic or (lambda *args: None)
         self.telemetry = telemetry or (lambda *args: None)
@@ -42,7 +42,10 @@ class DirectWebDriver:
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
             self.diagnostic('driver_launch')
-            self.process = self.tree.launch([driver, f'--port={port}', '--allowed-ips=127.0.0.1', '--verbose'],
+            command = [driver, f'--port={port}', '--allowed-ips=127.0.0.1']
+            if verbose:
+                command.append('--verbose')
+            self.process = self.tree.launch(command,
                                            stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
             self.observer = threading.Thread(target=self.observe_driver, daemon=True)
             self.observer.start()
