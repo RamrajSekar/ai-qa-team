@@ -45,5 +45,6 @@ class PortableActionsTest(unittest.TestCase):
         self.assertEqual(issues, [])
         self.assertEqual(plan, {"steps": [{"action": {"kind": "click", "value": "Continue"},
             "check": {"kind": "heading", "value": "Review"}}], "assertions": []})
+        self.assertEqual(self.compile('Click "Continue"', '"Review" heading is visible'), (plan, issues))
         _, issues = self.compile('Activate "Save"', 'Text "Saved" is visible', library=None)
         self.assertEqual(len(issues), 2)

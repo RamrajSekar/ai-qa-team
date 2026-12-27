@@ -6,10 +6,11 @@ execution. The browser adapter uses direct W3C WebDriver and fixed semantic
 target queries. The vocabulary does not depend on a specific application.
 
 Enable `FEATURES__PROJECT_ACTION_LIBRARY=true` in the API and worker for the
-development pilot. Existing executions keep their original compiled plans.
-New executions pin the library version alongside the approved case, saved
-environment and adapter. The worker rebuilds the plan from that exact approval
-before using it. The option does not reinterpret existing visual approvals.
+configured rollout. Existing executions keep their original compiled plans.
+New executions pin the library version when a step or check uses it. Cases
+using only the original action rules keep the original plan format. The worker
+rebuilds the plan from the exact approval before using it. The option does not
+reinterpret existing visual approvals.
 
 | Approved instruction | Example expected result |
 | --- | --- |
