@@ -19,6 +19,7 @@ class FeatureFlags(BaseModel):
     automation_preview: bool = False
     orangehrm_automation: bool = False
     project_automation: bool = False
+    project_action_library: bool = False
     account_invitation_email: bool = False
     test_execution_ui: bool = False
     separate_ai_allowances: bool = False

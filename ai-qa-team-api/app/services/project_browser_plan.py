@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 
 from app.config import settings
+from app.services import project_actions
 
 
 POLICY = "project-browser-v1"
@@ -67,11 +68,21 @@ def action(text, url, host):
     return None
 
 
-def compile_case(case, url, host, role):
+def compile_case(case, url, host, role, *, action_library=None):
+    portable = action_library == project_actions.VERSION
+    data = project_actions.approved_data(case) if portable else {}
     steps, issues = [], []
+    uses_portable = False
     for index, step in enumerate(case.get("procedure", []), 1):
         operation = action(step["instruction"], url, host)
         assertion = check(step["expected"])
+        if portable:
+            if not operation:
+                operation = project_actions.compile_action(step["instruction"], data)
+                uses_portable |= operation is not None
+            if not assertion:
+                assertion = project_actions.compile_check(step["expected"], data)
+                uses_portable |= assertion is not None
         if not operation:
             issues.append(f"Step {index}: action is unsupported.")
         if not assertion:
@@ -84,9 +95,15 @@ def compile_case(case, url, host, role):
     extra = []
     for index, assertion in enumerate(case.get("assertions", []), 1):
         compiled = check(assertion)
+        if not compiled and portable:
+            compiled = project_actions.compile_check(assertion, data)
+            uses_portable |= compiled is not None
         if not compiled:
             issues.append(f"Additional expectation {index}: check is unsupported.")
         extra.append(compiled)
     if case.get("cleanup"):
         issues.append("This case includes cleanup steps that require manual execution.")
-    return {"steps": steps, "assertions": extra}, issues
+    plan = {"steps": steps, "assertions": extra}
+    if uses_portable:
+        plan["action_library"] = action_library
+    return plan, issues

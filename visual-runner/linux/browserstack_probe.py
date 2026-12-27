@@ -52,7 +52,7 @@ class FixtureContext:
         pass  # The outer probe reports the failed stage without provider details.
 
 
-def main(*, visual=False):
+def main(*, visual=False, portable=False):
     username = os.environ.get('BROWSERSTACK_USERNAME')
     access_key = os.environ.get('BROWSERSTACK_ACCESS_KEY')
     if not username or not access_key:
@@ -102,6 +102,11 @@ def main(*, visual=False):
                     browser.navigate_sample()
                     stage = 'visual_button'
                     visual_button_probe.run(browser, evidence, fixture_bounds)
+                elif portable:
+                    from linux.portable_actions_probe import verify
+
+                    stage = 'portable_actions'
+                    verify(browser)
                 else:
                     workflow.open_sample()
                     stage = 'form_input'
@@ -121,8 +126,11 @@ def main(*, visual=False):
         ) else type(exc).__name__
         raise SystemExit(f'BrowserStack probe failed at {stage}: {detail}') from None
 
-    print('Synthetic visual button click confirmed' if visual else 'Browser smoke check completed')
+    if portable:
+        print("Eight portable actions and the ambiguous-target stop passed. Browser session closed.")
+    else:
+        print('Synthetic visual button click confirmed' if visual else 'Browser smoke check completed')
 
 
 if __name__ == '__main__':
-    main()
+    main(portable=os.environ.get("PORTABLE_ACTIONS_PROBE") == "true")
