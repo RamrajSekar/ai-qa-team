@@ -21,7 +21,7 @@ PROJECT_DATA = {
         "jira_oauth_grants", "knowledge_ask_requests", "knowledge_training_reviews", "manual_test_executions",
         "manual_test_snapshots",
         "product_knowledge_sources", "project_memberships", "recordings", "repositories", "requirement_contexts",
-        "scenarios", "stories", "story_analyses", "test_attempt_bugs", "test_bug_proposals",
+        "scenario_coverage_links", "scenarios", "stories", "story_analyses", "test_attempt_bugs", "test_bug_proposals",
         "test_design_documents", "test_results", "testcases", "visual_test_spec_versions", "visual_workflow_versions",
     )
 }

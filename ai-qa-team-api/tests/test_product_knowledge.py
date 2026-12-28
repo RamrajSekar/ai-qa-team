@@ -23,7 +23,15 @@ with patch.dict(os.environ, {"MONGO_URI": "mongodb://localhost:27017", "MONGO_DB
 class Collection(BaseCollection):
     @staticmethod
     def matches(doc, query):
-        return all(doc.get(key) in value["$in"] if isinstance(value,dict) and "$in" in value else BaseCollection.matches(doc,{key:value}) for key,value in query.items())
+        for key, value in query.items():
+            if isinstance(value, dict) and "$in" in value:
+                field = doc.get(key)
+                fields = field if isinstance(field, list) else [field]
+                if not any(entry in value["$in"] for entry in fields):
+                    return False
+            elif not BaseCollection.matches(doc, {key: value}):
+                return False
+        return True
     def aggregate(self,pipeline):
         rows=[row for row in self.docs if self.matches(row,pipeline[0]["$match"])]
         rows.sort(key=lambda row:(row["created_at"],row["_id"]),reverse=True)
@@ -99,7 +107,10 @@ class KnowledgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(path)).json()["approved_by_name"],"Alice Reviewer")
 
     async def asyncSetUp(self):
-        self.db = {key: Collection() for key in ("product_knowledge_sources", "product_knowledge_versions", "story_analyses", "prompt_definitions", "requirement_contexts")}
+        self.db = {key: Collection() for key in (
+            "product_knowledge_sources", "product_knowledge_versions", "story_analyses",
+            "prompt_definitions", "requirement_contexts", "scenarios", "scenario_coverage_links",
+        )}
         self.db["stories"] = Collection({"project_id": "P1", "story_id": "ST1", "title": "Save draft",
                                         "description": "Synthetic", "acceptance_criteria": "Show Draft saved.", "out_of_scope": ""})
         self.usage = SimpleNamespace(execute=AsyncMock())

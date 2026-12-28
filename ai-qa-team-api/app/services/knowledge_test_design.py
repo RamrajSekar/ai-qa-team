@@ -87,18 +87,39 @@ class KnowledgeTestDesign:
         else:
             context = await self.knowledge.generation_context(project, story["story_id"], requirements_context_id)
         story = context.get("requirements_story", story)
+        from app.services.scenario_coverage import ScenarioCoverage
+        coverage = ScenarioCoverage(self.knowledge.db)
+        prior = await coverage.for_context(project, story, context)
         options = self.criteria_options(story)
+        covered = {row["criterion"] for row in prior["criteria"] if row["covered"]}
+        options = {key: excerpt for key, excerpt in options.items() if excerpt not in covered}
+        if covered and not options:
+            return [], context
+        instructions = CRITERIA_REFERENCE_INSTRUCTIONS
+        prompt_story, prompt_context = story, context
+        if covered:
+            prompt_story = {**story, "acceptance_criteria": "\n".join(dict.fromkeys(options.values()))}
+            prompt_context = {**context, "requirements_story": prompt_story}
+            instructions += (
+                "Generate coverage only for the uncovered criteria in acceptance_criteria_options. "
+                "Use other story and knowledge details as background. Do not create scenarios for already covered criteria."
+            )
         result = await self.knowledge.ai(AIOperation.SCENARIO_DESIGN, project, user,
-            {"story": story, "approved_context": context, "acceptance_criteria_options": options,
+            {"story": prompt_story, "approved_context": prompt_context, "acceptance_criteria_options": options,
              "requested_count": count, "complexity": complexity}, ScenarioIntents,
-            "scenario_design_v1", story_id=story["story_id"], task_instructions=CRITERIA_REFERENCE_INSTRUCTIONS)
+            "scenario_design_v1", story_id=story["story_id"], task_instructions=instructions)
         items = result.scenarios[:count]
         if len({item.title.strip().lower() for item in items}) != len(items):
             raise HTTPException(502, "AI returned duplicate scenario intents. No scenarios were saved.")
         for item in items:
             self.resolve_generated_references(item, story, context["knowledge"], options)
+            if covered and set(item.acceptance_criteria_refs) - set(options.values()):
+                raise HTTPException(502, "AI cited acceptance criteria outside the uncovered scope. No drafts were saved.")
         if approved_story:
             await ApprovedStoryContext(self.knowledge.db).resolve(project,story["story_id"],context["requirements_context_id"])
+        current = await coverage.for_context(project, story, context)
+        if {row["criterion"] for row in current["criteria"] if row["covered"]} != covered:
+            raise HTTPException(409, "Scenario coverage changed during generation. No drafts were saved. Refresh coverage before trying again.")
         return [item.model_dump() for item in items], context
 
     async def testcases(self, project, user, scenario, count, *, complexity="basic"):
