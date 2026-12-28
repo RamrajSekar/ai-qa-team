@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from app.services import project_actions
+from app.services.generated_case_readiness import check_generated_case
 from app.services.project_actions import EXTENDED_VERSION, VERSION
 from app.services.project_browser_plan import compile_case
 
@@ -77,6 +78,31 @@ class PortableActionsTest(unittest.TestCase):
                                      library=EXTENDED_VERSION)[1])
         self.assertTrue(self.compile('Click "Search"', 'In the only visible table, there are 51 visible data rows',
                                      library=EXTENDED_VERSION)[1])
+
+    def test_generated_draft_keeps_flow_steps_and_ambiguous_expectations_for_manual_review(self):
+        case = {"procedure": [
+            {"instruction": "Sign in using the selected environment role", "expected": 'The heading "Dashboard" appears.'},
+            {"instruction": 'Select "ESS" in "User Role" dropdown', "expected": 'Option "ESS" is selected in "User Role" dropdown'},
+            {"instruction": 'Click "Reset"', "expected": "All filters clear and the unfiltered list is restored."},
+            {"instruction": 'Verify that Text "Ready" is visible', "expected": 'Text "Ready" is visible'},
+        ], "assertions": ["Records Found equals the total number of users"], "cleanup": ["Restore saved settings"]}
+        report = check_generated_case(case, action_library=EXTENDED_VERSION, protected_steps={1})
+        self.assertEqual(case["procedure"][0]["expected"], 'The heading "Dashboard" appears.')
+        self.assertEqual(case["procedure"][1]["instruction"], 'Select "ESS" in "User Role" dropdown')
+        self.assertEqual(case["procedure"][2]["expected"], "All filters clear and the unfiltered list is restored.")
+        self.assertEqual(case["procedure"][3]["instruction"], 'Wait until Text "Ready" is visible')
+        self.assertEqual(case["assertions"], ["Records Found equals the total number of users"])
+        self.assertEqual(case["cleanup"], ["Restore saved settings"])
+        self.assertEqual(report["wording_fixes"], 1)
+        self.assertEqual(report["status"], "needs_manual")
+        self.assertEqual(report["issues"], [
+            "Step 1: expected result is unsupported.",
+            "Step 2: action is unsupported.",
+            "Step 2: expected result is unsupported.",
+            "Step 3: expected result is unsupported.",
+            "Additional expectation 1: check is unsupported.",
+            "This case includes cleanup steps that require manual execution.",
+        ])
 
     def test_approved_version_data_mapping_can_be_used_for_entry_and_checks(self):
         case = {"public_data": {"Sample name": "Taylor"}, "procedure": [{

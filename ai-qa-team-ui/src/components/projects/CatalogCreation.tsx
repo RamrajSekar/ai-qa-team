@@ -147,7 +147,13 @@ export default function CatalogCreation({ kind, projectId, onSaved }: {
         if (knowledgeEnabled) refreshCoverage();
         return;
       }
-      setMessage(kind === "scenarios" ? response.data.summary?.message || `${response.data.scenarios.length} scenarios generated.` : `${Array.isArray(response.data) ? response.data.length : 0} detailed test cases generated. Review before approval.`);
+      if (kind === "scenarios") {
+        setMessage(response.data.summary?.message || `${response.data.scenarios.length} scenarios generated.`);
+      } else {
+        const drafts: { automation_generation_check?: { status: string } }[] = Array.isArray(response.data) ? response.data : [];
+        const manual = drafts.filter(item => item.automation_generation_check?.status === "needs_manual").length;
+        setMessage(`${drafts.length} detailed test cases generated.${manual ? ` ${manual} ${manual === 1 ? "case has" : "cases have"} checks to review for manual testing.` : ""} Review before approval.`);
+      }
       await onSaved();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Generation could not be completed.");

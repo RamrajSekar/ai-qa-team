@@ -83,6 +83,12 @@ class TestCaseCreate(BaseModel):
     updated_at: Optional[str] = None
 
 
+class AutomationGenerationCheck(BaseModel):
+    status: Literal["needs_manual", "supported_wording"]
+    wording_fixes: int
+    issues: List[str]
+
+
 class TestCaseResponse(BaseModel):
     requirements_context_id: Optional[str] = None
     requirements_context_digest: Optional[str] = None
@@ -97,6 +103,7 @@ class TestCaseResponse(BaseModel):
 
     spec_kind: Optional[str] = None
     business_flow_check: BusinessFlowCheck | None = None
+    automation_generation_check: AutomationGenerationCheck | None = None
     purpose: Optional[str] = None
     role: Optional[str] = None
     preconditions: List[str] = Field(default_factory=list)

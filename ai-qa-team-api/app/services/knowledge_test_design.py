@@ -5,6 +5,7 @@ from app.models.business_flow import normalized
 from app.services.ai.ai_usage_policy import AIOperation
 from app.services.product_knowledge import ProductKnowledge
 from app.services.business_flows import check_steps, sourced_flows
+from app.services.generated_case_readiness import check_generated_case
 from app.services.project_actions import supported_wording
 from app.services.project_browser_plan import available as project_automation_available, enabled_action_library
 from app.utils.feature_flags import require_features
@@ -164,6 +165,8 @@ class KnowledgeTestDesign:
         if len({item.title.strip().lower() for item in items}) != len(items):
             raise HTTPException(502, "AI returned duplicate test cases. No drafts were saved.")
         plans = []
+        validate_automation = project_automation_available()
+        action_library = enabled_action_library() if validate_automation else None
         for item in items:
             self.resolve_generated_references(item, story, context["knowledge"], options)
             selected_flow = item.business_flow_claim_id
@@ -190,6 +193,14 @@ class KnowledgeTestDesign:
                     raise HTTPException(502, "Generated coverage cited too many rules. No drafts were saved.")
             else:
                 plan["business_flow_check"] = {"status": "not_checked", "issues": []}
+            if validate_automation:
+                protected_steps = set()
+                if flow_id:
+                    mappings = item.business_flow_steps
+                    protected_steps = {mapping.test_step for mapping in mappings} if mappings else set(range(1, len(item.procedure) + 1))
+                plan["automation_generation_check"] = check_generated_case(
+                    plan, action_library=action_library, protected_steps=protected_steps,
+                )
             plans.append(plan)
         if context.get("design_basis") in ("approved_story_only","approved_story_with_knowledge"):
             await self.knowledge.generation_context(project,scenario["story_id"],scenario["requirements_context_id"])

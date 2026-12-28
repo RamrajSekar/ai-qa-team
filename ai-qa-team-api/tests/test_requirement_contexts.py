@@ -261,7 +261,13 @@ class RequirementTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[testcase_routes.get_current_user]=lambda:self.user
         app.dependency_overrides[subscription_dependency.get_current_user]=lambda:self.user
         patches=[]
-        for target,name,value in [(subscription_dependency,'get_subscription',AsyncMock(return_value=sub))]:
+        for target,name,value in [
+            (subscription_dependency, 'get_subscription', AsyncMock(return_value=sub)),
+            (fixtures.settings, 'app_env', 'test'),
+            (fixtures.settings.features, 'project_automation', True),
+            (fixtures.settings.features, 'manual_test_results', True),
+            (fixtures.settings.features, 'project_action_library', True),
+        ]:
             patcher=patch.object(target,name,value);patcher.start();patches.append(patcher)
         factory=lambda database:KnowledgeTestDesign(database,self.usage)
         factory.references=KnowledgeTestDesign.references
@@ -283,6 +289,11 @@ class RequirementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json()[0]['requirements_context_id'],identity)
                 self.assertEqual(response.json()[0]['design_basis'],'approved_change')
                 self.assertEqual(response.json()[0]['status'],'draft')
+                report = response.json()[0]["automation_generation_check"]
+                self.assertEqual(report["status"], "needs_manual")
+                self.assertIn("Step 1: expected result is unsupported.", report["issues"])
+                self.assertEqual(self.db["testcases"].docs[0]["automation_generation_check"], report)
+                self.assertEqual(self.db["testcases"].docs[0]["steps"][0]["expected"], case["procedure"][0]["expected"])
         finally:
             for patcher in reversed(patches):patcher.stop()
 

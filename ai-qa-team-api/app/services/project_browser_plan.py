@@ -47,13 +47,14 @@ def check(text):
 
 def action(text, url, host):
     normalized = text.strip().rstrip(".")
-    if (normalized in {f"Open {url}", f"Navigate to {url}"}
-            or ("orangehrm" in host and normalized.lower() == "open the orangehrm login page")):
+    if url and (normalized in {f"Open {url}", f"Navigate to {url}"}
+                or ("orangehrm" in (host or "") and normalized.lower() == "open the orangehrm login page")):
         return {"kind": "open"}
     return project_actions.match_phrase(text, project_actions.BASE_ACTIONS)
 
 
-def compile_case(case, url, host, role, *, action_library=None):
+def compile_case(case, url=None, host=None, role=None, *, action_library=None):
+    """Without an environment URL, check the portable wording only."""
     portable = action_library in {project_actions.VERSION, project_actions.EXTENDED_VERSION}
     actions = project_actions.portable_actions(action_library)
     checks = project_actions.portable_checks(action_library)
@@ -74,7 +75,7 @@ def compile_case(case, url, host, role, *, action_library=None):
             issues.append(f"Step {index}: action is unsupported.")
         if not assertion:
             issues.append(f"Step {index}: expected result is unsupported.")
-        if operation and operation["kind"] == "sign_in" and not role:
+        if url is not None and operation and operation["kind"] == "sign_in" and not role:
             issues.append(f"Step {index}: select a saved credential role.")
         steps.append({"action": operation, "check": assertion})
     if not steps:

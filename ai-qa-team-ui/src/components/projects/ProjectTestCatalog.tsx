@@ -46,6 +46,11 @@ export interface CatalogCase {
   knowledge_version_id?: string;
   acceptance_criteria_refs?: string[];
   rule_references?: string[];
+  automation_generation_check?: {
+    status: "needs_manual" | "supported_wording";
+    wording_fixes: number;
+    issues: string[];
+  } | null;
   business_flow_check?: {
     status: "checked" | "needs_review" | "not_checked";
     title?: string | null;
@@ -286,7 +291,10 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
             {canSelectCases && <td><input type="checkbox" aria-label={`Select ${testcase.testcase_id}`} checked={selectedCases.some(item => item.testcase_id === testcase.testcase_id)} disabled={!!testcase.archived_at || !summaries?.[testcase.testcase_id]?.approved_version_id || (selectedCases.length >= 10 && !selectedCases.some(item => item.testcase_id === testcase.testcase_id))} onChange={event => { const version = summaries?.[testcase.testcase_id]?.approved_version_id; if (version) setSelectedCases(rows => event.target.checked ? [...rows, { testcase_id: testcase.testcase_id, version_id: version, title: testcase.title }] : rows.filter(item => item.testcase_id !== testcase.testcase_id)); }} /></td>}
             <td><span className="design-record-id">{testcase.testcase_id} · {testcase.complexity || "Unspecified complexity"}</span><button className="design-title-link" onClick={() => setReviewCase(testcase)}>{testcase.title}</button>{testcase.description && <p className="design-excerpt">{testcase.description}</p>}</td>
             <td><Link className="design-back-link design-source-link" href={`${projectPath}/scenarios?review=${encodeURIComponent(testcase.scenario_id)}`}>{testcase.scenario_id}</Link></td>
-            <td><DesignBadge>{designStatusLabel(designStatus(testcase))}</DesignBadge></td>
+            <td><DesignBadge>{designStatusLabel(designStatus(testcase))}</DesignBadge>
+              {!testcase.approved_version_id && testcase.automation_generation_check?.status === "needs_manual" &&
+                <div className="mt-1"><DesignBadge tone="warning">Manual checks</DesignBadge></div>}
+            </td>
             <td className="min-w-44 align-top">
               <CatalogHistory createdAt={testcase.created_at} createdBy={testcase.created_by}
                 review={testcase.status === "rejected" ? { label: "Rejected by", actor: testcase.rejected_by }
@@ -317,6 +325,14 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       {reviewCase && <WorkspaceDialog open visibleHeader title={`Review test case: ${reviewCase.title}`} heading={reviewCase.title}
         description={`${reviewCase.testcase_id} · ${reviewCase.archived_at ? "Archived" : "Test design"}`} onClose={() => { setReviewCase(null); setExecutionReview(false); void loadSummaries(cases); }} className="workspace-dialog-wide">
         <div className="design-page">{(reviewCase.description || reviewCase.purpose) && <p>{reviewCase.description || reviewCase.purpose}</p>}
+          {reviewCase.automation_generation_check && <details open={reviewCase.automation_generation_check.status === "needs_manual"}>
+            <summary>Generated draft automation check</summary>
+            {reviewCase.automation_generation_check.wording_fixes > 0 && <p>Standardized {reviewCase.automation_generation_check.wording_fixes} {reviewCase.automation_generation_check.wording_fixes === 1 ? "action or check" : "actions or checks"}.</p>}
+            {reviewCase.automation_generation_check.issues.length > 0
+              ? <><p>Review these items for manual testing.</p>
+                <ul className="list-disc pl-5">{reviewCase.automation_generation_check.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></>
+              : <p>The draft wording matched the available actions and checks. Check readiness against your saved environment before running.</p>}
+          </details>}
           <details open><summary>Steps and expected results</summary><ol className="list-decimal pl-6 space-y-2">{reviewCase.steps.map((step, i) => <li key={i}><p>{step.description || step.action}</p><p>Expected result — {step.expected || "No explicit expected result recorded"}</p></li>)}</ol></details>
           {(reviewCase.knowledge_version_id || reviewCase.requirements_context_id) && <details>
             <summary>Test context</summary>
