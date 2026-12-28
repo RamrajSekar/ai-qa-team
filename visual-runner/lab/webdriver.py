@@ -18,7 +18,7 @@ NAVIGATION_READ_SECONDS = PAGE_LOAD_MILLISECONDS / 1000 + 2  # Allow the driver'
 
 
 class DirectWebDriver:
-    def __init__(self, chrome: str, driver: str, sample_url: str, headed: bool, workspace: Path, check, diagnostic=None, telemetry=None, tree_factory=WindowsProcessTree, *, verbose=True):
+    def __init__(self, chrome: str, driver: str, sample_url: str, headed: bool, workspace: Path, check, diagnostic=None, telemetry=None, tree_factory=WindowsProcessTree, *, verbose=True, maximize_window=False):
         self.check, self.sample_url = check, sample_url
         self.diagnostic = diagnostic or (lambda *args: None)
         self.telemetry = telemetry or (lambda *args: None)
@@ -52,7 +52,8 @@ class DirectWebDriver:
             self.client = httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=5, trust_env=False)
             self.diagnostic('driver_readiness')
             self.wait_ready()
-            args = ['--window-size=1000,800', '--force-device-scale-factor=1', '--lang=en-US',
+            window_size = '--start-maximized' if headed and maximize_window else '--window-size=1000,800'
+            args = [window_size, '--force-device-scale-factor=1', '--lang=en-US',
                     '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
                     '--disable-component-update', '--disable-sync', '--disable-extensions',
                     '--disable-features=Translate,MediaRouter', '--disable-quic',

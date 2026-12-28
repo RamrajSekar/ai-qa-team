@@ -428,6 +428,7 @@ class BrowserCase:
     def step(self, index):
         operation = self.payload["plan"]["steps"][index]["action"]
         kind = operation["kind"]
+        identity = f"step:{index}"
         if (index == 0 and kind != "open_view") or kind == "open":
             self.open()
         if kind == "sign_in":
@@ -438,16 +439,36 @@ class BrowserCase:
             return
         elif kind == "click":
             self.origin_check()
-            control = until(lambda: self.named("button,a,input[type='submit'],[role='button']", operation["value"], clickable=True))
-            if not control or not self.browser.command("GET", control + "/enabled"):
-                self.outcomes[f"step:{index}"] = "blocked"
+            targets = "button,a,input[type='submit'],[role='button']"
+
+            def actionable_control():
+                candidate = self.named(targets, operation["value"], clickable=True)
+                return candidate if candidate and self.enabled(candidate) else None
+
+            control = until(actionable_control)
+            if not control:
+                candidate = self.named(targets, operation["value"], clickable=True)
+                disabled = candidate and not self.enabled(candidate)
+                self.outcomes[identity] = "failed" if disabled else "blocked"
+                if self.payload.get("project_step_diagnostics") is True:
+                    self.step_reasons[identity] = "control_disabled" if disabled else "click_target_unavailable"
                 raise RuntimeError("Approved target unavailable")
             self.origin_check()
             self.browser.command("POST", control + "/click", {})
         elif kind != "open":
             if self.action_library not in PORTABLE_LIBRARIES:
                 raise ValueError("Unknown browser action")
-            if not self.perform_portable(operation):
+            try:
+                performed = self.perform_portable(operation)
+            except project_dropdown.DropdownStepError as error:
+                reason = str(error)
+                if self.payload.get("project_step_diagnostics") is True:
+                    self.step_reasons[identity] = reason
+                self.outcomes[identity] = (
+                    "failed" if reason in {"control_disabled", "dropdown_selection_not_observed"} else "blocked"
+                )
+                raise
+            if not performed:
                 self.outcomes[f"step:{index}"] = "needs_review" if kind == "wait_until" else "blocked"
                 raise RuntimeError("Approved condition or target unavailable")
         self.assert_result("step", index, self.payload["plan"]["steps"][index]["check"])
@@ -488,7 +509,9 @@ def execute(browser, payload, outcomes, step_reasons=None):
 
 
 def failure_snapshot(browser, payload, outcomes, step_reasons=None):
-    if payload.get("capture_failure_snapshot") is not True or step_reasons:
+    if (payload.get("capture_failure_snapshot") is not True
+            or any(reason not in {"control_disabled", "dropdown_selection_not_observed"}
+                   for reason in (step_reasons or {}).values())):
         return None
     failure = next((key for key, result in outcomes.items() if key.startswith("step:") and result == "failed"), None)
     if not failure:
@@ -613,7 +636,7 @@ def main():
                 try:
                     browser = DirectWebDriver(payload["chrome"], payload["driver"],
                         f"http://127.0.0.1:{proxy.server_address[1]}", payload.get("headed") is True, Path(workspace),
-                        lambda: None, telemetry=metrics.update, verbose=False)
+                        lambda: None, telemetry=metrics.update, verbose=False, maximize_window=True)
                     try:
                         if payload.get("report_local_session"):
                             emit({"event": "session", "id": browser.session})

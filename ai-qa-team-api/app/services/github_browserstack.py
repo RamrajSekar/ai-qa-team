@@ -149,7 +149,7 @@ async def claim(db, rows, scope, run_id, *, binding="github_run_id"):
 async def finish(db, rows, scope, run_id, report, *, binding="github_run_id"):
     from app.services.automated_executions import utcnow
     from app.services.manual_test_snapshots import automatic_snapshot
-    from app.workers.orangehrm_automation_worker import sign_in_messages
+    from app.workers.orangehrm_automation_worker import project_step_messages
     from app.workers.project_execution_worker import check_ids
 
     fence = {**scope, binding: run_id, "execution_token": run_id}
@@ -161,11 +161,12 @@ async def finish(db, rows, scope, run_id, report, *, binding="github_run_id"):
     checks = report.checks
     if checks and checks.keys() != check_ids(plan):
         raise HTTPException(422, "The report does not cover the approved checks.")
-    sign_in_steps = {f"step:{index}" for index, step in enumerate(plan["steps"]) if step["action"]["kind"] == "sign_in"}
+    step_actions = {f"step:{index}": step["action"]["kind"] for index, step in enumerate(plan["steps"])}
+    sign_in_steps = {identity for identity, action in step_actions.items() if action == "sign_in"}
     try:
-        messages = sign_in_messages(report.step_reasons, checks, sign_in_steps)
+        messages = project_step_messages(report.step_reasons, checks, step_actions)
     except (RuntimeError, KeyError):
-        raise HTTPException(422, "Invalid sign-in diagnostics.") from None
+        raise HTTPException(422, "Invalid browser step diagnostics.") from None
     if "passed" in checks.values() and not row.get("remote_session_id"):
         raise HTTPException(422, "Browser session was not registered.")
     confirmed = report.cleanup
@@ -179,7 +180,7 @@ async def finish(db, rows, scope, run_id, report, *, binding="github_run_id"):
     case = {"checks": checks, "step_reasons": messages, "reason": reason, "verdict": verdict}
     snapshot = getattr(report, "snapshot", None)
     evidence = None
-    if (snapshot and verdict == "failed" and row.get("remote_session_id") and not messages
+    if (snapshot and verdict == "failed" and row.get("remote_session_id") and not sign_in_steps.intersection(messages)
             and row["manifest"].get("environment", {}).get("capture_failure_snapshot") is True
             and snapshot.step not in sign_in_steps):
         evidence = automatic_snapshot(snapshot.model_dump(), checks)
