@@ -4,6 +4,8 @@ import re
 
 
 VERSION = "project-actions-v2"
+EXTENDED_VERSION = "project-actions-v3"
+MAX_TABLE_ROWS = 50
 KEY_NAMES = ("Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")
 KEYS = {name.lower() for name in KEY_NAMES}
 
@@ -64,6 +66,42 @@ PORTABLE_CHECKS = (
     Phrase("view", rf"View {VALUE} is open", 'View "<same-site /path>" is open'),
 )
 
+TABLE = rf'(?:table {TARGET}|the only visible table)'
+COLUMN = quoted("column")
+TABLE_CHECKS = (
+    Phrase("table_column_equals", rf"In {TABLE}, every visible row has {VALUE} in column {COLUMN}",
+           'In table "<exact accessible table name>", every visible row has "<exact text>" in column "<exact heading>"'),
+    Phrase("table_row_count", rf"In {TABLE}, there are (?P<value>0|[1-9][0-9]?) visible data rows?",
+           'In table "<exact accessible table name>", there are <known count from 0 to 50> visible data rows'),
+)
+
+CONTEXT_ACTIONS = (
+    Phrase("enter_frame", rf'Enter iframe {TARGET}', 'Enter iframe "<exact accessible name or title>"'),
+    Phrase("exit_frame", r"Return to the main document", "Return to the main document"),
+    Phrase("switch_popup", rf"Switch to popup window at {VALUE}", 'Switch to popup window at "<same-site /path>"'),
+    Phrase("return_window", r"Return to the main window", "Return to the main window"),
+    Phrase("close_popup", r"Close the popup window", "Close the popup window"),
+)
+
+CONTEXT_CHECKS = (
+    Phrase("popup_open", r"A single popup window is open", "A single popup window is open"),
+)
+
+
+def portable_actions(version):
+    return (*PORTABLE_ACTIONS, *CONTEXT_ACTIONS) if version == EXTENDED_VERSION else PORTABLE_ACTIONS
+
+
+def portable_checks(version):
+    return (*PORTABLE_CHECKS, *TABLE_CHECKS, *CONTEXT_CHECKS) if version == EXTENDED_VERSION else PORTABLE_CHECKS
+
+
+def requires_extended_library(rule):
+    if rule is None:
+        return False
+    return (any(rule["kind"] == phrase.kind for phrase in (*TABLE_CHECKS, *CONTEXT_ACTIONS, *CONTEXT_CHECKS))
+            or (rule["kind"] == "wait_until" and requires_extended_library(rule["condition"])))
+
 
 def relative_view(value):
     return (re.fullmatch(r"/[A-Za-z0-9._~/-]{0,299}", value) is not None
@@ -77,7 +115,7 @@ def approved_data(case):
             and 0 < len(value) <= 200 and all(character.isprintable() for character in value)}
 
 
-def match_phrase(text, phrases, data=None):
+def match_phrase(text, phrases, data=None, *, checks=()):
     text = text.strip().rstrip(".")
     for phrase in phrases:
         match = re.fullmatch(phrase.pattern, text, re.IGNORECASE)
@@ -93,14 +131,18 @@ def match_phrase(text, phrases, data=None):
             if data is None or name not in data:
                 return None
             values["value"] = data[name]
-        if phrase.kind in ("open_view", "view") and not relative_view(values["value"]):
+        if phrase.kind in ("open_view", "view", "switch_popup") and not relative_view(values["value"]):
             return None
         if phrase.kind in ("scroll", "press_key"):
             values["value"] = values["value"].lower()
             if phrase.kind == "press_key" and values["value"] not in KEYS:
                 return None
+        if phrase.kind == "table_row_count":
+            values["value"] = int(values["value"])
+            if values["value"] > MAX_TABLE_ROWS:
+                return None
         if "condition" in values:
-            values["condition"] = match_phrase(values["condition"], PORTABLE_CHECKS, data)
+            values["condition"] = match_phrase(values["condition"], checks, data)
             if values["condition"] is None:
                 return None
         return {"kind": phrase.kind, **values}
@@ -110,6 +152,7 @@ def match_phrase(text, phrases, data=None):
 def supported_wording(*, portable):
     sections = [("Actions", BASE_ACTIONS), ("Expected results and checks", BASE_CHECKS)]
     if portable:
-        sections.extend((("Additional actions", PORTABLE_ACTIONS), ("Portable checks", PORTABLE_CHECKS)))
+        sections.extend((("Additional actions", PORTABLE_ACTIONS), ("Portable checks", PORTABLE_CHECKS),
+                         ("Table checks", TABLE_CHECKS), ("Iframes and popup windows", (*CONTEXT_ACTIONS, *CONTEXT_CHECKS))))
     return "\n".join(f"{title}:\n" + "\n".join(f"- {phrase.wording}" for phrase in phrases if phrase.wording)
                      for title, phrases in sections)

@@ -24,7 +24,7 @@ def require_available():
 
 
 def enabled_action_library():
-    return project_actions.VERSION if settings.features.project_action_library else None
+    return project_actions.EXTENDED_VERSION if settings.features.project_action_library else None
 
 
 def target_host(url):
@@ -54,7 +54,9 @@ def action(text, url, host):
 
 
 def compile_case(case, url, host, role, *, action_library=None):
-    portable = action_library == project_actions.VERSION
+    portable = action_library in {project_actions.VERSION, project_actions.EXTENDED_VERSION}
+    actions = project_actions.portable_actions(action_library)
+    checks = project_actions.portable_checks(action_library)
     data = project_actions.approved_data(case) if portable else {}
     steps, issues = [], []
     uses_portable = False
@@ -63,10 +65,10 @@ def compile_case(case, url, host, role, *, action_library=None):
         assertion = check(step["expected"])
         if portable:
             if not operation:
-                operation = project_actions.match_phrase(step["instruction"], project_actions.PORTABLE_ACTIONS, data)
+                operation = project_actions.match_phrase(step["instruction"], actions, data, checks=checks)
                 uses_portable |= operation is not None
             if not assertion:
-                assertion = project_actions.match_phrase(step["expected"], project_actions.PORTABLE_CHECKS, data)
+                assertion = project_actions.match_phrase(step["expected"], checks, data)
                 uses_portable |= assertion is not None
         if not operation:
             issues.append(f"Step {index}: action is unsupported.")
@@ -81,7 +83,7 @@ def compile_case(case, url, host, role, *, action_library=None):
     for index, assertion in enumerate(case.get("assertions", []), 1):
         compiled = check(assertion)
         if not compiled and portable:
-            compiled = project_actions.match_phrase(assertion, project_actions.PORTABLE_CHECKS, data)
+            compiled = project_actions.match_phrase(assertion, checks, data)
             uses_portable |= compiled is not None
         if not compiled:
             issues.append(f"Additional expectation {index}: check is unsupported.")
@@ -90,5 +92,7 @@ def compile_case(case, url, host, role, *, action_library=None):
         issues.append("This case includes cleanup steps that require manual execution.")
     plan = {"steps": steps, "assertions": extra}
     if uses_portable:
-        plan["action_library"] = action_library
+        instructions = extra + [rule for step in steps for rule in (step["action"], step["check"])]
+        extended = any(project_actions.requires_extended_library(rule) for rule in instructions)
+        plan["action_library"] = project_actions.EXTENDED_VERSION if extended else project_actions.VERSION
     return plan, issues

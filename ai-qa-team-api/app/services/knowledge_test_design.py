@@ -32,6 +32,7 @@ TEST_CASE_INSTRUCTIONS = (
 def test_case_instructions():
     if not project_automation_available():
         return TEST_CASE_INSTRUCTIONS
+    portable = enabled_action_library() is not None
     return TEST_CASE_INSTRUCTIONS + (
         "\nWrite one readable action and one independently observable expected result per test step. "
         "Use the following enabled automation phrases wherever the approved inputs support them. "
@@ -41,7 +42,20 @@ def test_case_instructions():
         "Preserve verbatim steps mapped to an approved business flow. Keep unsupported steps or essential cleanup in natural language for "
         "manual review rather than dropping coverage or claiming readiness. Use the same check wording for additional assertions where supported. "
         "Automation readiness and human approval are confirmed separately.\n"
-        + supported_wording(portable=enabled_action_library() is not None)
+        + supported_wording(portable=portable)
+        + ((
+            "\nTable checks apply to visible data rows on the current page. Use the exact accessible table name. "
+            "Use \"the only visible table\" in place of \"table <name>\" only when the approved inputs support a single visible table. "
+            "Use an exact column heading and expected cell text for filtered results. A matching count alone cannot verify filtering or reset. "
+            "Only use a numeric row count when fixed by the approved inputs. Keep dynamic totals, unseen pages and other unsupported expectations for manual review. "
+            "Write setup in order: open the saved environment, verify the initial page, sign in when required, verify the post-sign-in view, "
+            "and navigate to the feature before interacting. For a Reset test, first set a filter and verify that it took effect. "
+            "Keep one independently verifiable result per step; use additional checks only for distinct approved expectations. "
+            "For an iframe, use its approved accessible name or title, check content inside it and return to the main document before "
+            "navigating or switching windows. For a separate popup window, open it through the approved action first, then switch using "
+            "its approved same-site path. Check content there before returning or closing it. Use ordinary controls and checks for an "
+            "in-page dialog. Keep nested frames, browser alerts, and credential entry inside frames or popups for manual review."
+        ) if portable else "")
     )
 
 
@@ -87,18 +101,39 @@ class KnowledgeTestDesign:
         else:
             context = await self.knowledge.generation_context(project, story["story_id"], requirements_context_id)
         story = context.get("requirements_story", story)
+        from app.services.scenario_coverage import ScenarioCoverage
+        coverage = ScenarioCoverage(self.knowledge.db)
+        prior = await coverage.for_context(project, story, context)
         options = self.criteria_options(story)
+        covered = {row["criterion"] for row in prior["criteria"] if row["covered"]}
+        options = {key: excerpt for key, excerpt in options.items() if excerpt not in covered}
+        if covered and not options:
+            return [], context
+        instructions = CRITERIA_REFERENCE_INSTRUCTIONS
+        prompt_story, prompt_context = story, context
+        if covered:
+            prompt_story = {**story, "acceptance_criteria": "\n".join(dict.fromkeys(options.values()))}
+            prompt_context = {**context, "requirements_story": prompt_story}
+            instructions += (
+                "Generate coverage only for the uncovered criteria in acceptance_criteria_options. "
+                "Use other story and knowledge details as background. Do not create scenarios for already covered criteria."
+            )
         result = await self.knowledge.ai(AIOperation.SCENARIO_DESIGN, project, user,
-            {"story": story, "approved_context": context, "acceptance_criteria_options": options,
+            {"story": prompt_story, "approved_context": prompt_context, "acceptance_criteria_options": options,
              "requested_count": count, "complexity": complexity}, ScenarioIntents,
-            "scenario_design_v1", story_id=story["story_id"], task_instructions=CRITERIA_REFERENCE_INSTRUCTIONS)
+            "scenario_design_v1", story_id=story["story_id"], task_instructions=instructions)
         items = result.scenarios[:count]
         if len({item.title.strip().lower() for item in items}) != len(items):
             raise HTTPException(502, "AI returned duplicate scenario intents. No scenarios were saved.")
         for item in items:
             self.resolve_generated_references(item, story, context["knowledge"], options)
+            if covered and set(item.acceptance_criteria_refs) - set(options.values()):
+                raise HTTPException(502, "AI cited acceptance criteria outside the uncovered scope. No drafts were saved.")
         if approved_story:
             await ApprovedStoryContext(self.knowledge.db).resolve(project,story["story_id"],context["requirements_context_id"])
+        current = await coverage.for_context(project, story, context)
+        if {row["criterion"] for row in current["criteria"] if row["covered"]} != covered:
+            raise HTTPException(409, "Scenario coverage changed during generation. No drafts were saved. Refresh coverage before trying again.")
         return [item.model_dump() for item in items], context
 
     async def testcases(self, project, user, scenario, count, *, complexity="basic"):

@@ -28,16 +28,38 @@ from app.services.ai.base_provider import LLMProviderError
 from app.services.ai.ai_usage_policy import AIUsageError
 from app.services.knowledge_test_design import KnowledgeTestDesign
 from app.models.test_design import ScenarioIntent
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from app.services.subscription_services import decrement_usage
 from app.utils.feature_flags import feature_required
 from app.utils.project_authorization import require_project_member
 from app.config import settings
+from app.services.scenario_coverage import ScenarioCoverage
 
 # ------------------------------------------------------
 # Router Setup
 # ------------------------------------------------------
 router = APIRouter(prefix="/scenarios", tags=["Scenarios"])
+
+
+class ScenarioCoverageSelection(BaseModel):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    criterion: str = Field(min_length=1)
+    scenario_id: str = Field(min_length=1, max_length=80)
+    approval_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.get("/coverage", dependencies=[Depends(feature_required("story_management", "product_knowledge", "story_analysis"))])
+async def scenario_coverage(project_id: str, story_id: str, current_user=Depends(get_current_user)):
+    await require_project_member(project_id, current_user)
+    return await ScenarioCoverage(db).preview(project_id, story_id)
+
+
+@router.post("/coverage", dependencies=[Depends(feature_required("story_management", "product_knowledge", "story_analysis"))])
+async def link_scenario_coverage(
+    project_id: str, story_id: str, selection: ScenarioCoverageSelection, current_user=Depends(get_current_user),
+):
+    await require_project_member(project_id, current_user)
+    return await ScenarioCoverage(db).link(project_id, story_id, current_user, selection)
 
 
 # ------------------------------------------------------
@@ -388,6 +410,7 @@ async def generate_scenarios_from_story(
     request_id: Annotated[str | None, Query(pattern=r"^[0-9a-f]{32}$")] = None,
     requirements_context_id: Annotated[str | None, Query(pattern=r"^[0-9a-f]{32}$")] = None,
     approved_story: Annotated[bool, Query()] = False,
+    project_id: Annotated[str | None, Query()] = None,
     current_user=Depends(get_current_user),
     _: None = Depends(subscription_required("ai_generation")),
 ):
@@ -396,13 +419,18 @@ async def generate_scenarios_from_story(
         email = user["email"]
         user_id = user.get("_id") or email
 
-        story = await db["stories"].find_one({"story_id": story_id, "created_by": email})
+        if project_id and approved_story:
+            await require_project_member(project_id, current_user)
+            story = await db["stories"].find_one({"story_id": story_id, "project_id": project_id})
+        else:
+            story = await db["stories"].find_one({"story_id": story_id, "created_by": email})
         if not story:
             raise HTTPException(404, "Story not found.")
 
         sub = await get_subscription(user_id)
 
-        await require_project_member(story["project_id"], current_user)
+        if not (project_id and approved_story):
+            await require_project_member(story["project_id"], current_user)
         existing = await db["scenarios"].count_documents({"created_by": email})
         if sub.get("billing_scope") == "ACCOUNT":
             existing = sub["usage"].get("scenarios_used", 0)
@@ -436,6 +464,11 @@ async def generate_scenarios_from_story(
                 raise HTTPException(409,"Requirements contexts require knowledge and analysis features; no legacy fallback.")
             if knowledge_mode:
                 ai_list, context = await KnowledgeTestDesign(db).scenarios(story["project_id"], current_user, story, allowed, complexity, requirements_context_id=requirements_context_id, approved_story=approved_story)
+                if not ai_list:
+                    return ScenarioGenerationResponse(scenarios=[], summary=ScenarioGenerationSummary(
+                        message="All acceptance criteria already have approved scenario coverage.",
+                        requested_count=count, allowed_count=0, generated_count=0,
+                        remaining_ai_generations=rem_ai, remaining_scenario_slots=rem_scen, plan=sub["plan"]))
             else:
                 resolved_prompt = await get_active_prompt("LEGACY_STORY_SCENARIOS", database=db)
                 prompt = build_scenario_prompt_from_story(agent, story, allowed, complexity, template=resolved_prompt["system_prompt"])
@@ -665,7 +698,8 @@ async def approve_scenario(
         story = context.get("requirements_story") or await KnowledgeTestDesign(db).knowledge.story(scenario["project_id"], scenario["story_id"])
         KnowledgeTestDesign.references(intent, story, context["knowledge"])
     scope = {"scenario_id": scenario_id, "project_id": scenario["project_id"], "created_by": user_email}
-    decision = {"approved": True, "approved_by": user_email, "rejected_by": None}
+    decision = {"approved": True, "approved_by": user_email, "rejected_by": None,
+                "approved_at": datetime.now(timezone.utc).isoformat()}
     if scenario.get("status") == "rejected":
         decision["status"] = "pending"
     await db["scenarios"].update_one(
