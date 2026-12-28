@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from app.services import project_actions
-from app.services.project_actions import VERSION
+from app.services.project_actions import EXTENDED_VERSION, VERSION
 from app.services.project_browser_plan import compile_case
 
 
@@ -50,6 +50,33 @@ class PortableActionsTest(unittest.TestCase):
         self.assertEqual(self.compile('Click "Continue"', '"Review" heading is visible'), (plan, issues))
         _, issues = self.compile('Activate "Save"', 'Text "Saved" is visible', library=None)
         self.assertEqual(len(issues), 2)
+
+    def test_extended_checks_and_context_actions_pin_a_new_version(self):
+        cases = [
+            ('Click "Search"', 'In the only visible table, every visible row has "ESS" in column "User Role"',
+             "click", {"kind": "table_column_equals", "target": None, "value": "ESS", "column": "User Role"}),
+            ('Click "Reset"', 'In table "System Users", there are 8 visible data rows',
+             "click", {"kind": "table_row_count", "target": "System Users", "value": 8}),
+            ('Enter iframe "Address"', '"Delivery" heading is visible', "enter_frame", {"kind": "heading", "value": "Delivery"}),
+            ('Switch to popup window at "/details"', 'View "/details" is open', "switch_popup", {"kind": "view", "value": "/details"}),
+            ('Click "Details"', "A single popup window is open", "click", {"kind": "popup_open"}),
+            ('Close the popup window', '"Orders" heading is visible', "close_popup", {"kind": "heading", "value": "Orders"}),
+        ]
+        for instruction, expected, action, check in cases:
+            with self.subTest(instruction=instruction):
+                plan, issues = self.compile(instruction, expected, library=EXTENDED_VERSION)
+                self.assertEqual(issues, [])
+                self.assertEqual(plan["action_library"], EXTENDED_VERSION)
+                self.assertEqual(plan["steps"][0]["action"]["kind"], action)
+                self.assertEqual(plan["steps"][0]["check"], check)
+                self.assertTrue(self.compile(instruction, expected, library=VERSION)[1])
+
+        old = self.compile('Activate "Search"', 'Text "Results" is visible', library=VERSION)
+        self.assertEqual(old, self.compile('Activate "Search"', 'Text "Results" is visible', library=EXTENDED_VERSION))
+        self.assertTrue(self.compile('Switch to popup window at "https://other.example/details"', 'View "/details" is open',
+                                     library=EXTENDED_VERSION)[1])
+        self.assertTrue(self.compile('Click "Search"', 'In the only visible table, there are 51 visible data rows',
+                                     library=EXTENDED_VERSION)[1])
 
     def test_approved_version_data_mapping_can_be_used_for_entry_and_checks(self):
         case = {"public_data": {"Sample name": "Taylor"}, "procedure": [{

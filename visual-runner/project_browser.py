@@ -19,6 +19,7 @@ from robot.api.deco import keyword, library
 from lab.webdriver import DirectWebDriver
 from browserstack_tunnel import BrowserStackTunnel
 from orangehrm_pilot import DASHBOARD, ELEMENT_KEY, LOGIN, OrangeHRMProxy, PilotProxy, element, until
+from project_table import observe_table
 from workflow_preflight import BrowserStackAdapter, emit
 
 
@@ -35,6 +36,9 @@ SENSITIVE_CONTROLS = (
     "form[action*='login' i],form[action*='signin' i]"
 )
 ACTION_LIBRARY = "project-actions-v2"
+EXTENDED_ACTION_LIBRARY = "project-actions-v3"
+PORTABLE_LIBRARIES = {ACTION_LIBRARY, EXTENDED_ACTION_LIBRARY}
+TABLE_CHECKS = {"table_column_equals", "table_row_count"}
 CLICKABLE = "button,a,input[type='button'],input[type='submit'],input[type='radio'],[role='button'],[role='link'],[role='tab']"
 EDITABLE = "textarea,input:not([type]),input[type='text'],input[type='search'],input[type='email'],input[type='tel'],input[type='url'],input[type='number']"
 SELECT = "select:not([multiple])"
@@ -86,6 +90,10 @@ class BrowserCase:
         self.payload = payload
         self.outcomes = outcomes
         self.step_reasons = step_reasons
+        self.action_library = payload.get("plan", {}).get("action_library")
+        self.in_frame = False
+        self.main_window = None
+        self.popup_window = None
 
     def same_origin(self, url):
         actual = urlsplit(url)
@@ -94,6 +102,10 @@ class BrowserCase:
     def origin_check(self):
         if not self.same_origin(self.browser.command("GET", "url")):
             raise RuntimeError("Unexpected application origin")
+        if self.in_frame:
+            root = element(self.browser, "html")
+            if not root or not self.same_origin(self.browser.command("GET", f"{root}/property/baseURI") or ""):
+                raise RuntimeError("Unexpected frame origin")
 
     def open(self):
         self.browser.command("POST", "url", {"url": self.url})
@@ -104,7 +116,7 @@ class BrowserCase:
         elements = self.browser.command("POST", "elements", {"using": "css selector", "value": query})
         if len(elements) > 120:
             return None
-        portable = self.payload.get("plan", {}).get("action_library") == ACTION_LIBRARY
+        portable = self.action_library in PORTABLE_LIBRARIES
         deadline = monotonic() + 4 if portable else float("inf")
         for candidate in elements:
             if monotonic() >= deadline:
@@ -156,13 +168,19 @@ class BrowserCase:
 
     def observe(self, rule):
         self.origin_check()
+        if self.action_library == EXTENDED_ACTION_LIBRARY and rule["kind"] == "popup_open":
+            return not self.in_frame and len(self.browser.command("GET", "window/handles")) == 2
         if rule["kind"] == "title":
             return self.browser.command("GET", "title") == rule["value"]
         if rule["kind"] == "heading":
             return bool(self.named("h1,h2,h3,h4,h5,h6,[role='heading']", rule["value"]))
         if rule["kind"] == "login_form":
             return bool(element(self.browser, "form input[type='password']"))
-        if self.payload.get("plan", {}).get("action_library") == ACTION_LIBRARY:
+        if self.action_library == EXTENDED_ACTION_LIBRARY and rule["kind"] in TABLE_CHECKS:
+            result = observe_table(self.browser.command, rule)
+            self.origin_check()
+            return result
+        if self.action_library in PORTABLE_LIBRARIES:
             return self.observe_portable(rule)
         raise ValueError("Unknown browser assertion")
 
@@ -244,7 +262,7 @@ class BrowserCase:
     def check(self, rule):
         if until(lambda: self.observe(rule)):
             return "passed"
-        if rule["kind"] in {"view", "field_data", "selected_option", "toggle_state", "control_state"}:
+        if rule["kind"] in {"view", "field_data", "selected_option", "toggle_state", "control_state", *TABLE_CHECKS}:
             return "failed" if self.observe(rule) is False else "needs_review"
         # A missing/ambiguous element is inconclusive. A readable contradictory title is a failure.
         return "failed" if rule["kind"] == "title" and self.browser.command("GET", "title") else "needs_review"
@@ -288,6 +306,8 @@ class BrowserCase:
     def perform_portable(self, operation):
         kind = operation["kind"]
         if kind == "open_view":
+            if self.in_frame:
+                return False
             target = urljoin(self.url, operation["value"])
             if not self.same_origin(target):
                 raise RuntimeError("Approved destination is outside the environment")
@@ -295,6 +315,11 @@ class BrowserCase:
             self.origin_check()
             return True
         self.origin_check()
+        if self.action_library == EXTENDED_ACTION_LIBRARY:
+            if kind in {"enter_frame", "exit_frame"}:
+                return self.switch_document(operation)
+            if kind in {"switch_popup", "return_window", "close_popup"}:
+                return self.switch_window(operation)
         if kind == "wait_until":
             return bool(until(lambda: self.observe(operation["condition"])))
         if kind == "scroll":
@@ -333,12 +358,74 @@ class BrowserCase:
                 self.browser.command("POST", f"{control}/click", {})
         return True
 
+    def switch_document(self, operation):
+        if operation["kind"] == "exit_frame":
+            if not self.in_frame:
+                return False
+            self.browser.command("POST", "frame", {"id": None})
+            self.in_frame = False
+            self.origin_check()
+            return True
+        if self.in_frame:
+            return False
+        frame = until(lambda: self.named("iframe", operation["target"], clickable=True))
+        if not frame:
+            return False
+        source = self.browser.command("GET", f"{frame}/property/src") or ""
+        if not self.same_origin(source) or self.browser.command("GET", f"{frame}/attribute/srcdoc") is not None:
+            return False
+        self.origin_check()
+        identity = unquote(frame.removeprefix("element/"))
+        self.browser.command("POST", "frame", {"id": {ELEMENT_KEY: identity}})
+        self.in_frame = True
+        self.origin_check()
+        return True
+
+    def switch_window(self, operation):
+        if self.in_frame:
+            return False
+        browser = self.browser
+        current = browser.command("GET", "window")
+        if operation["kind"] == "switch_popup":
+            if self.main_window is None:
+                self.main_window = current
+            if current != self.main_window:
+                return False
+
+            def enter():
+                handles = set(browser.command("GET", "window/handles"))
+                if self.main_window not in handles or len(handles) != 2:
+                    return None
+                candidate = (handles - {self.main_window}).pop()
+                browser.command("POST", "window", {"handle": candidate})
+                location = browser.command("GET", "url")
+                if self.same_origin(location) and urlsplit(location).path == operation["value"]:
+                    return candidate
+                browser.command("POST", "window", {"handle": self.main_window})
+                return None
+
+            self.popup_window = until(enter)
+            return self.popup_window is not None
+        if current != self.popup_window or not self.main_window:
+            return False
+        if self.main_window not in browser.command("GET", "window/handles"):
+            return False
+        if operation["kind"] == "close_popup":
+            browser.command("DELETE", "window")
+            self.popup_window = None
+        browser.command("POST", "window", {"handle": self.main_window})
+        self.origin_check()
+        return True
+
     def step(self, index):
         operation = self.payload["plan"]["steps"][index]["action"]
         kind = operation["kind"]
         if (index == 0 and kind != "open_view") or kind == "open":
             self.open()
         if kind == "sign_in":
+            if self.in_frame or (self.main_window and self.browser.command("GET", "window") != self.main_window):
+                self.outcomes[f"step:{index}"] = "blocked"
+                raise RuntimeError("Sign-in requires the main document")
             self.sign_in_and_check(index, self.payload["plan"]["steps"][index]["check"])
             return
         elif kind == "click":
@@ -350,7 +437,7 @@ class BrowserCase:
             self.origin_check()
             self.browser.command("POST", control + "/click", {})
         elif kind != "open":
-            if self.payload["plan"].get("action_library") != ACTION_LIBRARY:
+            if self.action_library not in PORTABLE_LIBRARIES:
                 raise ValueError("Unknown browser action")
             if not self.perform_portable(operation):
                 self.outcomes[f"step:{index}"] = "needs_review" if kind == "wait_until" else "blocked"
@@ -401,6 +488,10 @@ def failure_snapshot(browser, payload, outcomes, step_reasons=None):
     index = int(failure.split(":")[1])
     steps = payload["plan"]["steps"]
     if steps[index]["action"]["kind"] == "sign_in":
+        return None
+    last_frame_action = next((step["action"]["kind"] for step in reversed(steps[:index + 1])
+                              if step["action"]["kind"] in {"enter_frame", "exit_frame"}), None)
+    if last_frame_action == "enter_frame":
         return None
     try:
         current = browser.command("GET", "url")

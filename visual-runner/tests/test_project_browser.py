@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browserstack_tunnel import BrowserStackTunnel
-from project_browser import ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, hold_local_browser, main
+from project_browser import ACTION_LIBRARY, ELEMENT_KEY, EXTENDED_ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, hold_local_browser, main
+from project_table import observe_table
 
 
 class ControlledBrowser:
@@ -31,6 +32,58 @@ class ControlledBrowser:
 
 
 class ProjectBrowserTests(unittest.TestCase):
+    def test_table_column_check_distinguishes_ambiguity_mismatch_and_empty_table(self):
+        rows = ["header", "row1", "row2"]
+        cells = {"header": ["name", "role"], "row1": ["sample", "ess1"], "row2": ["sample2", "ess2"]}
+        labels = {"name": "Name", "role": "User Role", "ess1": "ESS", "ess2": "ESS"}
+
+        def command(method, path, body=None):
+            if method == "GET":
+                _, item, prop = path.split("/", 2)
+                return {"displayed": True, "text": labels.get(item)}.get(prop)
+            selector = body["value"]
+            if path == "elements":
+                found = ["table"]
+            elif "@aria-busy" in selector or selector.startswith(".//*[@"):
+                found = []
+            elif path == "element/table/elements":
+                found = ["header"] if "columnheader" in selector else rows
+            else:
+                found = cells[path.split("/")[1]]
+            return [{ELEMENT_KEY: item} for item in found]
+
+        rule = {"kind": "table_column_equals", "target": None, "column": "User Role", "value": "ESS"}
+        self.assertIs(observe_table(command, rule), True)
+        self.assertIs(observe_table(command, {"kind": "table_row_count", "target": None, "value": 2}), True)
+        labels["ess2"] = "Admin"
+        self.assertIs(observe_table(command, rule), False)
+        labels["name"] = "User Role"
+        self.assertIsNone(observe_table(command, rule))
+        labels["name"] = "Name"
+        rows[:] = ["header"]
+        self.assertIs(observe_table(command, rule), False)
+
+    def test_iframe_rejects_cross_origin_source_without_switching_context(self):
+        browser = ControlledBrowser("QA")
+        browser.location = "https://qa.example.com/"
+        case = BrowserCase(browser, {"url": browser.location, "host": "qa.example.com",
+                                     "plan": {"action_library": EXTENDED_ACTION_LIBRARY}}, {}, {})
+        with (patch("project_browser.until", side_effect=lambda probe: probe()),
+              patch.object(case, "named", return_value="element/frame"),
+              patch.object(browser, "command", side_effect=[browser.location, "https://other.example/tool"]) as call):
+            self.assertFalse(case.perform_portable({"kind": "enter_frame", "target": "Tool"}))
+        self.assertTrue(all(args.args[0] == "GET" for args in call.call_args_list))
+
+    def test_popup_ambiguity_does_not_select_or_close_a_window(self):
+        browser = ControlledBrowser("QA")
+        browser.location = "https://qa.example.com/"
+        case = BrowserCase(browser, {"url": browser.location, "host": "qa.example.com",
+                                     "plan": {"action_library": EXTENDED_ACTION_LIBRARY}}, {}, {})
+        with (patch("project_browser.until", side_effect=lambda probe: probe()),
+              patch.object(browser, "command", side_effect=[browser.location, "main", ["main", "first", "second"]]) as call):
+            self.assertFalse(case.perform_portable({"kind": "switch_popup", "value": "/details"}))
+        self.assertTrue(all(args.args[0] == "GET" for args in call.call_args_list))
+
     def test_headed_inspection_stops_on_close_request_timeout_or_desktop_close(self):
         for name, times, windows, stop_requested in (
             ("close request", [0, 0.1], [["window"]], True),

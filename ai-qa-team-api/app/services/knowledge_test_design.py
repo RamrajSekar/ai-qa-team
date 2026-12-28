@@ -32,6 +32,7 @@ TEST_CASE_INSTRUCTIONS = (
 def test_case_instructions():
     if not project_automation_available():
         return TEST_CASE_INSTRUCTIONS
+    portable = enabled_action_library() is not None
     return TEST_CASE_INSTRUCTIONS + (
         "\nWrite one readable action and one independently observable expected result per test step. "
         "Use the following enabled automation phrases wherever the approved inputs support them. "
@@ -41,7 +42,20 @@ def test_case_instructions():
         "Preserve verbatim steps mapped to an approved business flow. Keep unsupported steps or essential cleanup in natural language for "
         "manual review rather than dropping coverage or claiming readiness. Use the same check wording for additional assertions where supported. "
         "Automation readiness and human approval are confirmed separately.\n"
-        + supported_wording(portable=enabled_action_library() is not None)
+        + supported_wording(portable=portable)
+        + ((
+            "\nTable checks apply to visible data rows on the current page. Use the exact accessible table name. "
+            "Use \"the only visible table\" in place of \"table <name>\" only when the approved inputs support a single visible table. "
+            "Use an exact column heading and expected cell text for filtered results. A matching count alone cannot verify filtering or reset. "
+            "Only use a numeric row count when fixed by the approved inputs. Keep dynamic totals, unseen pages and other unsupported expectations for manual review. "
+            "Write setup in order: open the saved environment, verify the initial page, sign in when required, verify the post-sign-in view, "
+            "and navigate to the feature before interacting. For a Reset test, first set a filter and verify that it took effect. "
+            "Keep one independently verifiable result per step; use additional checks only for distinct approved expectations. "
+            "For an iframe, use its approved accessible name or title, check content inside it and return to the main document before "
+            "navigating or switching windows. For a separate popup window, open it through the approved action first, then switch using "
+            "its approved same-site path. Check content there before returning or closing it. Use ordinary controls and checks for an "
+            "in-page dialog. Keep nested frames, browser alerts, and credential entry inside frames or popups for manual review."
+        ) if portable else "")
     )
 
 
