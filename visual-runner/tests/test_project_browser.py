@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browserstack_tunnel import BrowserStackTunnel
-from project_browser import ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, main
+from project_browser import ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, hold_local_browser, main
 
 
 class ControlledBrowser:
@@ -31,6 +31,22 @@ class ControlledBrowser:
 
 
 class ProjectBrowserTests(unittest.TestCase):
+    def test_headed_inspection_stops_on_close_request_timeout_or_desktop_close(self):
+        for name, times, windows, stop_requested in (
+            ("close request", [0, 0.1], [["window"]], True),
+            ("timeout", [0, 0.1, 1.1], [["window"]], False),
+            ("desktop close", [0, 0.1, 0.2], [["window"], []], False),
+        ):
+            with (self.subTest(name=name), patch("project_browser.monotonic", side_effect=times),
+                  patch("project_browser.threading.Thread"),
+                  patch("project_browser.threading.Event") as event, patch("project_browser.emit") as emit,
+                  patch.object(ControlledBrowser, "command", side_effect=windows) as command):
+                event.return_value.wait.return_value = stop_requested
+                hold_local_browser(ControlledBrowser("QA"), 1)
+                emit.assert_called_once_with({"event": "browser_open"})
+                self.assertEqual(command.call_count, len(windows))
+                self.assertTrue(all(call.args == ("GET", "window/handles") for call in command.call_args_list))
+
     def test_portable_action_stops_at_ambiguous_targets_and_sensitive_fields(self):
         browser = ControlledBrowser("QA")
         browser.location = "https://qa.example.com"

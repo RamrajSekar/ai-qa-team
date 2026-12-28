@@ -21,6 +21,7 @@ export interface AutomatedExecution {
   can_run?: boolean;
   can_change_mode?: boolean;
   can_clone?: boolean;
+  browser_hold?: { closes_at: string; close_requested: boolean } | null;
   case_runs: CaseRun[];
   manifest: {
     title: string; release_cycle: string; mode: "automated"; browser: string; browserstack_connection?: "managed" | "own";
@@ -65,7 +66,7 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
     return () => { controller.abort(); clearTimeout(timer); };
   }, [active, reload]);
 
-  async function control(action: "start" | "cancel") {
+  async function control(action: "start" | "cancel" | "close-browser") {
     setBusy(true);
     setError("");
     try {
@@ -83,7 +84,7 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
 
   return <>
     <section className="space-y-2">
-      <div className="design-record-heading"><h2 className="text-xl font-semibold">{manifest.title}</h2><DesignBadge>{label(execution.lifecycle)}</DesignBadge></div>
+      <div className="design-record-heading"><h2 className="text-xl font-semibold">{manifest.title}</h2><DesignBadge>{execution.browser_hold ? "Browser open" : label(execution.lifecycle)}</DesignBadge></div>
       <p className="whitespace-pre-wrap">Release / Cycle: {manifest.release_cycle}</p>
       <p>Automated · {browserLabel} · {checkedCases}/{manifest.cases.length} cases with step results{attentionCases > 0 ? ` · ${attentionCases} need attention` : ""}</p>
       <p className="break-all">{manifest.environment.name || manifest.environment.env_type || manifest.environment.env_id} · {manifest.environment.base_url}</p>
@@ -94,7 +95,12 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
       {execution.lifecycle === "queued" && manifest.browser === "device" && <p>Waiting for the paired device.</p>}
       {execution.can_run && execution.lifecycle === "not_started" && <button className="workspace-button workspace-primary"
         type="button" disabled={busy} onClick={() => void control("start")}>{hasUnreadyCases ? "Run ready cases" : "Run automation"}</button>}
-      {execution.can_run && (execution.lifecycle === "queued" || execution.lifecycle === "running") && <button className="workspace-button"
+      {execution.browser_hold && <p role="status">
+        {execution.browser_hold.close_requested ? "Closing Chrome…" : "Steps finished. Chrome closes automatically after the inspection window."}
+      </p>}
+      {execution.can_run && execution.browser_hold && <button className="workspace-button" type="button"
+        disabled={busy || execution.browser_hold.close_requested} onClick={() => void control("close-browser")}>Close browser</button>}
+      {execution.can_run && !execution.browser_hold && (execution.lifecycle === "queued" || execution.lifecycle === "running") && <button className="workspace-button"
         type="button" disabled={busy} onClick={() => void control("cancel")}>Cancel automation</button>}
       {error && <p role="alert">{error}</p>}
     </section>

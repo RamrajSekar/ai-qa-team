@@ -1,9 +1,12 @@
 """Manual result/execution API checks with auth/Mongo doubles. No model/browser/network calls."""
 import asyncio
 from copy import deepcopy
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI, HTTPException
 import test_test_design_review as design_fixture
@@ -11,6 +14,7 @@ from app.config import settings
 from app.routes import test_result_routes as routes
 from app.services.test_results import TestResults, validate_step_results
 from app.workers.project_execution_worker import private_payload
+from app.workers.orangehrm_automation_worker import OrangeHRMWorker
 
 class Cursor:
     def __init__(self, rows): self.rows=deepcopy(rows)
@@ -80,6 +84,46 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
     async def record(self,**fields): return await self.client.post(self.base+'/cases/TC1',json={**self.payload,**fields})
     async def create_execution(self,**fields):
         return await self.client.post(self.base+'/executions',json={'title':'Release checks','release_cycle':'Release 2 / Cycle A','cases':[{'testcase_id':'TC1','version_id':self.version['version_id']}],'idempotency_key':'e'*32,**fields})
+
+    async def test_close_browser_requests_cleanup_only_for_a_held_project_window(self):
+        execution_id = "a" * 32
+        method = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+        with (patch.object(routes, "require_project_admin", routes.require_project_member),
+              patch.object(settings.features, "project_automation", True),
+              patch.object(settings, "app_env", "test"),
+              patch.object(self.db["manual_test_executions"], "update_one", method)):
+            response = await self.client.post(self.base + f"/executions/{execution_id}/close-browser")
+            self.assertEqual(response.status_code, 204, response.text)
+        query, update = method.await_args.args
+        self.assertEqual(query["project_id"], "P1")
+        self.assertEqual(query["manifest.browser"], "local")
+        self.assertTrue(query["manifest.environment.headed"])
+        self.assertIn("$gt", query["browser_hold.closes_at"])
+        self.assertEqual(update, {"$set": {"browser_hold.close_requested": True}})
+
+    async def test_held_runner_receives_close_without_losing_step_results(self):
+        # This child uses the same private pipe as the browser process. It models
+        # a held window waiting for the parent to request cleanup.
+        script = ("import json, os, sys\n"
+                  "json.loads(sys.stdin.buffer.readline())\n"
+                  "print('{\"event\":\"browser_open\"}', flush=True)\n"
+                  "assert os.read(sys.stdin.fileno(), 1) == b''\n"
+                  "print('{\"event\":\"result\",\"checks\":{\"step:0\":\"passed\"},\"cleanup\":true}', flush=True)\n")
+        browser_opened = AsyncMock()
+
+        async def close_requested():
+            return browser_opened.await_count == 1
+
+        with TemporaryDirectory() as tmp, patch.object(settings, "visual_runner_python", sys.executable):
+            runner = Path(tmp) / "fixture.py"
+            runner.write_text(script, encoding="utf-8")
+            async with asyncio.timeout(5):
+                checks, cleanup = await OrangeHRMWorker.execute(
+                    {"browser": "local"}, close_requested, AsyncMock(), runner=runner,
+                    check_keys={"step:0"}, browser_opened=browser_opened)
+        browser_opened.assert_awaited_once()
+        self.assertEqual(checks, {"step:0": "passed"})
+        self.assertTrue(cleanup)
 
     async def test_clone_completed_manual_execution_resets_results_and_is_idempotent(self):
         created = await self.create_execution(environment_id="E1")
@@ -204,7 +248,8 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_production_api_can_queue_local_without_local_binaries(self):
         self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2,
-                                              default_headed=True, capture_failure_snapshot=True)
+                                              default_headed=True, capture_failure_snapshot=True,
+                                              keep_browser_open_after_run=True)
         version = {"version_id": self.version["version_id"], "content_digest": "approved-digest", "case": {
             "title": "Open the login form",
             "procedure": [{"instruction": "Open the environment URL", "expected": "The login form is visible"}],
@@ -241,12 +286,14 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
             detail = (await self.client.get(execution)).json()
             self.assertTrue(detail["manifest"]["environment"]["headed"])
             self.assertTrue(detail["manifest"]["environment"]["capture_failure_snapshot"])
+            self.assertTrue(detail["manifest"]["environment"]["keep_browser_open_after_run"])
             row = self.db["manual_test_executions"].docs[0]
             with (patch("app.workers.project_execution_worker.authorize"),
                   patch("app.workers.project_execution_worker.worker_browser_configured", return_value=True)):
                 worker_input = await private_payload(self.db, row, row["manifest"]["cases"][0])
                 self.assertTrue(worker_input["headed"])
                 self.assertTrue(worker_input["capture_failure_snapshot"])
+                self.assertEqual(worker_input["keep_browser_open_seconds"], 60)
             result = await self.client.post(execution + "/start", json={"manifest_digest": detail["manifest_digest"]})
             self.assertEqual(result.status_code, 202, result.text)
             self.assertEqual(result.json()["lifecycle"], "queued")

@@ -13,7 +13,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.config import settings
 from app.services.approved_visual_run import digest
-from app.services.automated_executions import EXECUTIONS, utcnow, worker_browser_configured
+from app.services.automated_executions import EXECUTIONS, LOCAL_BROWSER_HOLD_SECONDS, utcnow, worker_browser_configured
 from app.services.project_browser_plan import POLICY, compile_case, require_available, target_host
 from app.services.secrets.environment_secrets import read_secrets
 from app.services.test_results import TestResults
@@ -71,6 +71,8 @@ async def private_payload(db, row, case, *, external_worker=False):
         payload["credentials"] = {"username": credential["username"], "password": password}
     if browser == "local":
         payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver, headed=saved.get("headed") is True)
+        if payload["headed"] and saved.get("keep_browser_open_after_run") is True:
+            payload["keep_browser_open_seconds"] = LOCAL_BROWSER_HOLD_SECONDS
     elif browser == "device":
         payload["headed"] = saved.get("headed") is True
         payload["report_local_session"] = True
@@ -122,7 +124,7 @@ class ProjectExecutionWorker:
                                           "lease_expires_at": {"$lte": now}})
         if stale:
             scope = {"_id": stale["_id"], "execution_token": stale["execution_token"], "lifecycle": stale["lifecycle"]}
-            await self.rows.update_one(scope, {"$set": {"lifecycle": "completed",
+            await self.rows.update_one(scope, {"$set": {"lifecycle": "completed", "browser_hold": None,
                 "case_runs": pending_outcomes(stale["case_runs"], "needs_review", "Worker interrupted. Verify browser cleanup.")}})
         for browser, slot_id in (("local", "orangehrm-pilot-local-v1"), ("browserstack", SLOT)):
             if not worker_browser_configured(browser):
@@ -154,11 +156,14 @@ class ProjectExecutionWorker:
         failure_evidence = {}
         remote = None
         interrupted = False
+        holding_started = False
 
         async def checkpoint():
             require_available()
-            if not await self.rows.find_one({**fence, "lifecycle": "running"}) or not await self.slots.find_one(lease):
+            current = await self.rows.find_one({**fence, "lifecycle": "running"}, {"browser_hold": 1})
+            if not current or not await self.slots.find_one(lease):
                 raise Stopped()
+            return bool((current.get("browser_hold") or {}).get("close_requested"))
 
         async def session_event(identity):
             nonlocal remote
@@ -174,6 +179,9 @@ class ProjectExecutionWorker:
             if not active:
                 return False
             payload = await private_payload(self.db, active, active["manifest"]["cases"][index])
+            if any(case["verdict"] is None for case in active["case_runs"][index + 1:]):
+                payload.pop("keep_browser_open_seconds", None)
+            hold_seconds = payload.get("keep_browser_open_seconds", 0)
             keys = check_ids(payload["plan"])
             held = await self.slots.update_one({**lease, "expires_at": {"$gt": utcnow()}},
                 {"$set": {"expires_at": datetime(9999, 1, 1, tzinfo=timezone.utc)}})
@@ -181,10 +189,23 @@ class ProjectExecutionWorker:
                 raise Stopped()
             await checkpoint()
             cleanup = False
-            async with asyncio.timeout(90):
+            async with asyncio.timeout(90) as budget:
+                async def browser_opened():
+                    nonlocal holding_started
+                    closes_at = utcnow() + timedelta(seconds=hold_seconds)
+                    updated = await self.rows.update_one({**fence, "lifecycle": "running"}, {"$set": {
+                        "browser_hold": {"closes_at": closes_at, "close_requested": False},
+                        "lease_expires_at": closes_at + timedelta(seconds=15),
+                    }})
+                    if not updated.matched_count:
+                        raise Stopped()
+                    holding_started = True
+                    budget.reschedule(asyncio.get_running_loop().time() + hold_seconds + 15)
+
                 checks, cleanup = await OrangeHRMWorker.execute(payload, checkpoint, session_event,
                                                                runner=RUNNER, check_keys=keys, sign_in_details=step_reasons,
-                                                               failure_evidence=failure_evidence)
+                                                               failure_evidence=failure_evidence,
+                                                               browser_opened=browser_opened if hold_seconds else None)
         except asyncio.CancelledError:
             interrupted = True
             reason = "Worker interrupted. Browser actions are never replayed."
@@ -195,7 +216,8 @@ class ProjectExecutionWorker:
         except HTTPException:
             reason = "The approved case, environment, access, or browser configuration changed."
         except TimeoutError:
-            reason = "The browser run exceeded its 90-second limit. Browser actions were not replayed."
+            reason = ("Chrome did not close within the inspection limit." if holding_started
+                      else "The browser run exceeded its 90-second limit. Browser actions were not replayed.")
         except Exception:
             reason = "The worker could not confirm the browser result."
         finally:
@@ -221,12 +243,13 @@ class ProjectExecutionWorker:
                     cases = pending_outcomes(cases, "needs_review", "Execution stopped before this case started.")
                 next_state = "queued" if any(case["verdict"] is None for case in cases) else "completed"
                 await self.rows.update_one({**fence, "lifecycle": "running"},
-                    {"$set": {"lifecycle": next_state, "case_runs": cases}})
+                    {"$set": {"lifecycle": next_state, "case_runs": cases, "browser_hold": None}})
                 cancelled = list(active["case_runs"])
                 cancelled[index] = {**{key: value for key, value in cases[index].items() if key != "automatic_snapshot"},
                                     "verdict": "cancelled"}
                 await self.rows.update_one({**fence, "lifecycle": "cancelling"}, {"$set": {
-                    "lifecycle": "cancelled", "case_runs": pending_outcomes(cancelled, "cancelled", "Execution cancelled."),
+                    "lifecycle": "cancelled", "browser_hold": None,
+                    "case_runs": pending_outcomes(cancelled, "cancelled", "Execution cancelled."),
                 }})
             if cleanup:
                 await self.slots.delete_one(lease)

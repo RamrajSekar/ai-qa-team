@@ -1,6 +1,7 @@
 """Direct WebDriver execution for the project-browser-v1 approved action contract."""
 import io
 import json
+import os
 import re
 import ssl
 from pathlib import Path
@@ -441,6 +442,32 @@ def failure_snapshot(browser, payload, outcomes, step_reasons=None):
     return None
 
 
+def hold_local_browser(browser, seconds):
+    """Give the user a bounded inspection window after automation stops."""
+    if type(seconds) is not int or not 0 < seconds <= 60:
+        return
+    try:
+        if not browser.command("GET", "window/handles"):
+            return
+        done = threading.Event()
+
+        def watch_close():
+            try:
+                os.read(sys.stdin.fileno(), 1)
+            finally:
+                done.set()
+
+        deadline = monotonic() + seconds
+        threading.Thread(target=watch_close, daemon=True).start()
+        emit({"event": "browser_open"})
+        while not done.wait(max(0, min(deadline - monotonic(), 0.5))):
+            if monotonic() >= deadline or not browser.command("GET", "window/handles"):
+                break
+    except Exception:
+        # The browser may have been closed on the desktop. Always proceed to cleanup.
+        pass
+
+
 def main():
     started = monotonic()
     outcomes = {}
@@ -494,6 +521,9 @@ def main():
                         execute(browser, payload, outcomes, step_reasons)
                         if monotonic() - started < SNAPSHOT_START_LIMIT_SECONDS:
                             snapshot = failure_snapshot(browser, payload, outcomes, step_reasons)
+                        if payload.get("headed") is True and not payload.get("report_local_session"):
+                            payload.pop("credentials", None)
+                            hold_local_browser(browser, payload.get("keep_browser_open_seconds"))
                     finally:
                         browser.close()
                 finally:

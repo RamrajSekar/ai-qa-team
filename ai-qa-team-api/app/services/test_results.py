@@ -226,6 +226,7 @@ class TestResults:
             return {"execution_id": execution_id, "manifest": manifest, "results": [],
                     "manifest_digest": execution["manifest_digest"],
                     "case_runs": runs, "completed_count": completed, "lifecycle": execution["lifecycle"],
+                    "browser_hold": execution.get("browser_hold") if execution["lifecycle"] == "running" else None,
                     "mode_locked": bool(execution.get("mode_locked") or execution.get("dispatch_requested_by"))}
         records = await self.db["test_results"].find({"project_id": project, "execution_id": execution_id}).limit(10).to_list(10)
         public = {key: execution[key] for key in ("execution_id", "schema_version", "project_id", "manifest", "manifest_digest", "created_by", "created_at")}

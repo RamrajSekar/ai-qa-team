@@ -287,6 +287,12 @@ async def cancel_automated_execution(project_id: str, execution_id: RunId, user=
     return await AutomatedExecutions(db).control(project_id, execution_id, actor_id(user), cancel=True)
 
 
+@router.post("/executions/{execution_id}/close-browser", status_code=204)
+async def close_local_browser(project_id: str, execution_id: RunId, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    await AutomatedExecutions(db).close_local_browser(project_id, execution_id)
+
+
 @router.patch("/executions/{execution_id}/mode")
 async def change_execution_mode(project_id: str, execution_id: RunId, payload: ExecutionModeInput, user=Depends(get_current_user)):
     await require_project_admin(project_id, user)
