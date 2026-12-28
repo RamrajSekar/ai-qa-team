@@ -17,6 +17,12 @@ Editing a prompt never changes an existing approved knowledge/test snapshot.
 Knowledge extraction already returns clarification questions; a standalone clarification
 or teach-back task has not been implemented.
 
+With project automation enabled, Test Design adds the runner's current supported
+action and check wording to each generation request. The portable forms follow
+the same action-library flag as execution. Active platform prompt versions still
+provide the design guidance. Approved flow steps mapped as evidence stay verbatim,
+and generated cases still require human approval and execution readiness checks.
+
 ## Backend owner configuration
 
 Set the existing `PLATFORM_OWNER_EMAIL=your-platform-account@example.com` in the
@@ -35,6 +41,7 @@ Added `LEGACY_STORY_SCENARIOS`, `LEGACY_RECORDING_SCENARIOS` and
 scenario routes resolve the selected version; request metadata and new scenario
 records retain its identity. This preserves legacy usage accounting, not a new
 dollar budget or a claim that the legacy gateway is fully metered.
+Expand **Legacy prompts** in Platform Admin → Prompts to access their histories.
 
 Customer context stays outside the shared registry. Allowlisted `{{name}}` slots
 are substituted once, with no eval, script execution or general template engine.

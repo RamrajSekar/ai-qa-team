@@ -15,8 +15,7 @@ from app.models.approved_visual_run import Contract
 from app.models.test_result import ManualExecutionInput, SelectedCase
 from app.services.approved_visual_run import digest
 from app.services import browserstack_connections, github_browserstack, project_execution_devices
-from app.services.project_browser_plan import POLICY, compile_case, require_available, target_host
-from app.services.project_actions import VERSION as ACTION_LIBRARY
+from app.services.project_browser_plan import POLICY, compile_case, enabled_action_library, require_available, target_host
 from app.services.test_results import TestResults
 
 
@@ -203,7 +202,7 @@ class AutomatedExecutions:
             if not version or version["version_id"] != selected.version_id:
                 raise HTTPException(409, "A selected case approval changed. Refresh your selection.")
             plan, issues = compile_case(version["case"], url, host, payload.credential_role,
-                                        action_library=ACTION_LIBRARY if settings.features.project_action_library else None)
+                                        action_library=enabled_action_library())
             cases.append({"testcase_id": selected.testcase_id, "specification": self.design.specification(version), "plan": plan,
                           "issues": issues})
         selection = {**source, "browser": payload.browser, "credential_id": credential["credential_id"] if credential else None,
