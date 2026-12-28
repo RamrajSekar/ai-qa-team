@@ -48,22 +48,53 @@ these options. Keep the existing automation flags enabled.
   environment. The option uses the same hosted workflow. The connection
   is shared within the account, separate from application logins. Replacing or
   disconnecting it blocks existing manifests that pin the old connection.
-- **Bring Your Own Device** uses a paired Windows computer or VM. From the
-  saved environment's **Execution** tab, generate and copy a pairing token.
-  Run the device worker in an interactive Windows session using Python 3.12,
-  the isolated runner requirements and a matched Chrome for Testing and
-  ChromeDriver installation. Enter the token at its hidden prompt.
+- **AIQA Worker** uses a paired Windows computer or VM. From the saved
+  environment's **Execution** tab, select **Connect worker → Copy worker setup**.
+  Extract the Windows package and run **Install AIQA Worker.cmd**. Paste the
+  setup at the private prompt. After **Refresh worker status** shows Online,
+  select **AIQA Worker** in Test Execution and start the run from the portal.
+
+The package installs per Windows user with its own Python dependencies. First
+setup downloads the checksum-pinned Chrome for Testing and ChromeDriver pair.
+Pairing uses the signed-in project
+administrator's scoped device credential. Windows DPAPI protects the credential
+at rest under that user. An interactive scheduled task starts the worker after
+Windows sign-in. The desktop worker polls the portal over HTTPS and does not
+need database, Redis, BrowserStack or environment encryption master keys.
+
+For an engineer-managed installation, the existing CLI remains available:
 
 ```powershell
 Set-Location visual-runner
 python -m project_device_worker --api <api-base-url> --project <project-id> --environment <environment-id> --chrome <chrome.exe> --driver <chromedriver.exe>
 ```
 
-Once Device status is online, the same project admin who paired it can
-select **Bring Your Own Device** in Test Execution. The device credential is
-valid for up to 30 days or until revoked. The single paired device is scoped to
-its project and environment and uses no database credentials. Keep the worker
-open for runs. This pilot has no installer or automatic startup.
+The same project administrator who paired the device dispatches executions.
+The same installer works with production, preview and dev. **Copy worker setup**
+includes the API address used by that portal. Open **AIQA Worker** from the
+Windows Start menu to select a paired environment, start its worker, or choose
+**Connect environment** to add another connection. Each connection has its own
+protected credential and logon task. Connect through HTTPS, or HTTP on
+loopback for local API development.
+
+The matching API deployment must enable its existing BYO execution setting.
+Preview APIs protected by a browser-only sign-in gate need a worker-accessible
+API endpoint. The worker uses its AIQA pairing credential and does not reuse
+Vercel browser sessions.
+
+Active devices
+renew their 30-day credential while the pairing owner remains a project
+administrator. A device offline past expiry must be paired again. Use
+**Disconnect worker** in the portal to revoke the credential. To pair again
+after revocation, use **Connect environment** once the old worker for that
+environment stops.
+
+The **Package AIQA Worker for Windows** GitHub workflow builds a ZIP and
+SHA-256 checksum. The portal serves the pilot ZIP and checksum under
+`/downloads/`, and **Download Windows worker** links to the ZIP by default.
+`NEXT_PUBLIC_AIQA_WORKER_DOWNLOAD_URL` can point to a different HTTPS package.
+The pilot ZIP is unsigned. Signing, automated updates and live account-to-portal
+qualification remain production rollout work.
 
 Qualify both paths with one approved case each before rollout. Use a separate
 BrowserStack test account, confirm it owns the remote session, and verify that

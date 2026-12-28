@@ -6,6 +6,13 @@ import { apiFetch } from "@/utils/api";
 
 type BrowserStackStatus = { available: boolean; configured: boolean; can_manage: boolean };
 type DeviceStatus = { available?: boolean; paired: boolean; online?: boolean; token?: string };
+const configuredWorkerDownload = process.env.NEXT_PUBLIC_AIQA_WORKER_DOWNLOAD_URL;
+const workerDownload = configuredWorkerDownload?.startsWith("https://")
+  ? configuredWorkerDownload : "/downloads/AIQA-Worker-Windows.zip";
+
+function workerApiUrl() {
+  return new URL(process.env.NEXT_PUBLIC_API_URL || "/api", window.location.origin).href.replace(/\/$/, "");
+}
 
 export default function ExecutionConnections({ projectId, environmentId, connection, onConnectionChange }: {
   projectId: string;
@@ -110,22 +117,31 @@ export default function ExecutionConnections({ projectId, environmentId, connect
       </>}
     </section>}
     {device?.available && <section className="space-y-2">
-      <h3 className="font-semibold">Bring Your Own Device</h3>
-      <p className="workspace-metadata">{device.online ? "Paired Windows device online." : device.paired ? "Paired Windows device offline." : "Pair a Windows computer or VM to run Chrome on it."}</p>
+      <h3 className="font-semibold">AIQA Worker</h3>
+      <p className="workspace-metadata">{device.online ? "Windows worker online." : device.paired ? "Windows worker offline." : "Connect a Windows computer to run tests from the portal."}</p>
       <div className="flex flex-wrap gap-2">
+        <a className="workspace-button" href={workerDownload} download>Download Windows worker</a>
         <button type="button" className="workspace-button" disabled={busy || device.paired}
-          onClick={() => void changeDevice("POST")}>Generate pairing token</button>
+          onClick={() => void changeDevice("POST")}>Connect worker</button>
         {device.paired && <>
-          <button type="button" className="workspace-button" disabled={busy} onClick={() => void changeDevice("GET")}>Refresh device status</button>
-          <button type="button" className="workspace-button" disabled={busy} onClick={() => void changeDevice("DELETE")}>Revoke device</button>
+          <button type="button" className="workspace-button" disabled={busy} onClick={() => void changeDevice("GET")}>Refresh worker status</button>
+          <button type="button" className="workspace-button" disabled={busy} onClick={() => void changeDevice("DELETE")}>Disconnect worker</button>
         </>}
       </div>
       {token && <div className="space-y-1">
-        <p className="workspace-metadata">Copy this one-time display of the pairing token. Enter it at the private prompt when you start the device worker.</p>
-        <button type="button" className="workspace-button" onClick={() => {
-          void navigator.clipboard.writeText(token).then(() => setNotice("Pairing token copied."))
-            .catch(() => setError("Clipboard access is unavailable."));
-        }}>Copy pairing token</button>
+        <p className="workspace-metadata">Copy the setup and paste it into the private prompt in Install AIQA Worker. The setup is shown once.</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="workspace-button workspace-primary" onClick={() => {
+            void navigator.clipboard.writeText(JSON.stringify({
+              api_url: workerApiUrl(), project_id: projectId, environment_id: environmentId, token,
+            }))
+              .then(() => setNotice("Worker setup copied.")).catch(() => setError("Clipboard access is unavailable."));
+          }}>Copy worker setup</button>
+          <button type="button" className="workspace-button" onClick={() => {
+            void navigator.clipboard.writeText(token).then(() => setNotice("Pairing token copied."))
+              .catch(() => setError("Clipboard access is unavailable."));
+          }}>Copy pairing token</button>
+        </div>
       </div>}
     </section>}
     {notice && <p role="status">{notice}</p>}

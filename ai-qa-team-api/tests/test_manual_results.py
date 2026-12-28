@@ -13,7 +13,7 @@ import test_test_design_review as design_fixture
 from app.config import settings
 from app.routes import test_design_routes, test_result_routes as routes, testcase_routes
 from app.services.test_results import TestResults, validate_step_results
-from app.workers.project_execution_worker import ActionLibraryUnavailable, private_payload
+from app.workers.project_execution_worker import ActionLibraryUnavailable, ProjectExecutionWorker, private_payload
 from app.workers.orangehrm_automation_worker import OrangeHRMWorker
 
 class Cursor:
@@ -389,6 +389,32 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["plan"], pinned_case["plan"])
             self.assertEqual(payload["plan"]["steps"][0]["action"]["kind"], "choose_dropdown_option")
             self.assertEqual(payload["plan"]["steps"][0]["check"]["kind"], "dropdown_option_selected")
+
+    async def test_local_worker_logs_action_results_without_case_content_or_credentials(self):
+        from app.services.automated_executions import EXECUTIONS, utcnow
+
+        row = {"_id": "record", "project_id": "P1", "execution_id": "a" * 32,
+               "manifest": {"cases": [{"testcase_id": "TC1"}]}, "case_runs": [{"verdict": None}]}
+        plan = {"steps": [{"action": {"kind": "sign_in", "value": "PRIVATE_CASE_TEXT"}},
+                          {"action": {"kind": "click"}}], "assertions": []}
+        rows = SimpleNamespace(find_one_and_update=AsyncMock(return_value=row),
+                               update_one=AsyncMock(side_effect=[SimpleNamespace(matched_count=1),
+                                                               SimpleNamespace(matched_count=0)]))
+        slots = SimpleNamespace(delete_one=AsyncMock(), insert_one=AsyncMock(),
+                                update_one=AsyncMock(return_value=SimpleNamespace(matched_count=1)),
+                                find_one=AsyncMock(return_value=True))
+        rows.find_one = AsyncMock(return_value=row)
+        worker = ProjectExecutionWorker({EXECUTIONS: rows, "approved_visual_execution_slots": slots})
+        with (patch("app.workers.project_execution_worker.private_payload", return_value={
+                  "plan": plan, "credentials": {"password": "PRIVATE_PASSWORD"}}),
+              patch("app.workers.project_execution_worker.require_available"),
+              patch.object(OrangeHRMWorker, "execute", return_value=({"step:0": "failed", "step:1": "not_run"}, True)),
+              self.assertLogs("app.workers.project_execution_worker", level="INFO") as log):
+            self.assertTrue(await worker.run_case(row, "local-slot", utcnow()))
+        transcript = "\n".join(log.output)
+        self.assertIn("TC1 | step 1 sign_in | failed", transcript)
+        self.assertIn("TC1 | step 2 click | not_run", transcript)
+        self.assertNotIn("PRIVATE_", transcript)
 
     async def test_browserstack_uses_the_saved_host_without_an_environment_proxy_mapping(self):
         self.db["environments"].docs[0].update(base_url="https://other.example.com/login", revision=1)

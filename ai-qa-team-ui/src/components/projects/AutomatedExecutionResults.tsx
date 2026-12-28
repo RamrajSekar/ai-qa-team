@@ -49,6 +49,11 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
   const checkedCases = execution.case_runs.filter(run => Object.values(run.checks).some(check => check !== "not_run")).length;
   const attentionCases = execution.case_runs.filter(run => run.verdict === "needs_review" || run.verdict === "blocked").length;
   const hasUnreadyCases = manifest.cases.some(item => item.issues.length > 0);
+  // The worker processes the first case without a verdict and queues the next one after recording it.
+  const activeCaseIndex = execution.lifecycle === "running" || execution.lifecycle === "cancelling"
+    ? execution.case_runs.findIndex(run => run.verdict === null) : -1;
+  const executionStatus = execution.browser_hold ? "Browser Open"
+    : execution.lifecycle === "running" ? "In Progress" : label(execution.lifecycle);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -84,7 +89,7 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
 
   return <>
     <section className="space-y-2">
-      <div className="design-record-heading"><h2 className="text-xl font-semibold">{manifest.title}</h2><DesignBadge>{execution.browser_hold ? "Browser open" : label(execution.lifecycle)}</DesignBadge></div>
+      <div className="design-record-heading"><h2 className="text-xl font-semibold">{manifest.title}</h2><DesignBadge>{executionStatus}</DesignBadge></div>
       <p className="whitespace-pre-wrap">Release / Cycle: {manifest.release_cycle}</p>
       <p>Automated · {browserLabel} · {checkedCases}/{manifest.cases.length} cases with step results{attentionCases > 0 ? ` · ${attentionCases} need attention` : ""}</p>
       <p className="break-all">{manifest.environment.name || manifest.environment.env_type || manifest.environment.env_id} · {manifest.environment.base_url}</p>
@@ -108,9 +113,12 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
       <table><thead><tr><th className="font-bold">Test case</th><th className="font-bold">Result</th><th className="font-bold">Steps and checks</th></tr></thead>
         <tbody>{manifest.cases.map((item, index) => {
           const run = execution.case_runs[index];
+          const caseIsActive = index === activeCaseIndex;
+          const caseStatus = caseIsActive ? executionStatus : label(run?.verdict || "not_run");
+          const pendingCheckLabel = caseIsActive ? "Awaiting result" : "Not run";
           return <tr key={item.testcase_id}>
             <td>{item.specification.case.title}</td>
-            <td><DesignBadge>{label(run?.verdict || "not_run")}</DesignBadge>{run?.reason && <p>{run.reason}</p>}
+            <td><DesignBadge>{caseStatus}</DesignBadge>{run?.reason && <p>{run.reason}</p>}
               {execution.lifecycle === "completed" && !item.issues.length &&
                 ["failed", "blocked", "needs_review"].includes(run?.verdict || "") &&
                 <button type="button" className="workspace-button mt-2" onClick={() => setSnapshotCaseId(item.testcase_id)}>
@@ -124,11 +132,11 @@ export default function AutomatedExecutionResults({ projectId, execution, reload
                 <p>The browser could not confirm a required step or expected result. Review the first step marked Needs review.</p>}
               <details open={run?.step_reasons && Object.keys(run.step_reasons).length > 0}><summary>Step results</summary>
                 <ol className="list-decimal space-y-2 pl-5">{item.specification.case.procedure.map((step, stepIndex) => <li key={stepIndex}>
-                  <p>{step.instruction}</p><p>Expected: {step.expected}</p><p>{label(run?.checks[`step:${stepIndex}`] || "not_run")}</p>
+                  <p>{step.instruction}</p><p>Expected: {step.expected}</p><p>{run?.checks[`step:${stepIndex}`] ? label(run.checks[`step:${stepIndex}`]) : pendingCheckLabel}</p>
                   {run?.step_reasons?.[`step:${stepIndex}`] && <p>{run.step_reasons[`step:${stepIndex}`]}</p>}
                 </li>)}</ol>
                 {item.specification.case.assertions?.map((assertion, assertionIndex) => <p key={assertionIndex}>
-                  {assertion} · {label(run?.checks[`assertion:${assertionIndex}`] || "not_run")}
+                  {assertion} · {run?.checks[`assertion:${assertionIndex}`] ? label(run.checks[`assertion:${assertionIndex}`]) : pendingCheckLabel}
                 </p>)}
               </details>
             </td>

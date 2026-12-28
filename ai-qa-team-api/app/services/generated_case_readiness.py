@@ -70,3 +70,23 @@ def check_generated_case(case, *, action_library, protected_steps=()):
     _, issues = compile_case(case, action_library=action_library)
     return {"status": "needs_manual" if issues else "supported_wording",
             "wording_fixes": repaired, "issues": issues}
+
+
+def step_replacements(case, plan, issues, *, action_library):
+    """Offer wording fixes without changing the checked draft or inferring a result."""
+    proposed = deepcopy(case)
+    check_generated_case(proposed, action_library=action_library)
+    replacements = []
+    for index, (step, compiled, proposed_step) in enumerate(
+        zip(case["procedure"], plan["steps"], proposed["procedure"])
+    ):
+        for field, operation, label in (("instruction", "action", "action"), ("expected", "check", "expected result")):
+            issue = f"Step {index + 1}: {label} is unsupported."
+            sign_in_issue = f"Step {index + 1}: sign-in needs an expected result from after authentication."
+            if field == "expected" and sign_in_issue in issues:
+                issue = sign_in_issue
+            elif compiled[operation] is not None or issue not in issues:
+                continue
+            suggestion = proposed_step[field] if proposed_step[field] != step[field] else None
+            replacements.append({"step_index": index, "field": field, "issue": issue, "suggestion": suggestion})
+    return replacements

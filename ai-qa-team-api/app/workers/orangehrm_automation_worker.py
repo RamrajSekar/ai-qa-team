@@ -29,6 +29,7 @@ SIGN_IN_REASONS = {
     "sign_in_check_unavailable": ("needs_review", "The login was submitted, but the browser could not complete the expected result check."),
     "dashboard_timeout": ("needs_review", "The login was submitted, but the Dashboard heading did not appear within the 15-second check window."),
     "sign_in_check_timeout": ("needs_review", "The login was submitted, but the expected result was not observed within the 15-second check window."),
+    "sign_in_expected_result_missing": ("failed", "The browser could read the page after submitting sign-in, but the expected result was still missing after 15 seconds."),
     "sign_in_rejected": ("failed", "OrangeHRM reported invalid credentials after sign-in."),
 }
 

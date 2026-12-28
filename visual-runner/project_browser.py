@@ -16,7 +16,7 @@ import httpx
 from robot.api import TestSuite
 from robot.api.deco import keyword, library
 
-from lab.webdriver import DirectWebDriver
+from lab.webdriver import DirectWebDriver, StaleElementReference
 from browserstack_tunnel import BrowserStackTunnel
 from orangehrm_pilot import DASHBOARD, ELEMENT_KEY, LOGIN, OrangeHRMProxy, PilotProxy, element, until
 import project_dropdown
@@ -282,17 +282,32 @@ class BrowserCase:
         except Exception:
             outcome, reason = "needs_review", "sign_in_before_submit"
         else:
+            def observe_after_submit():
+                try:
+                    return self.observe(rule)
+                except StaleElementReference:
+                    # A document can change after the heading lookup. Re-read it without submitting again.
+                    return None
+
             def observe_outcome():
-                if self.observe(rule):
+                if observe_after_submit() is True:
                     return "passed"
                 if self.url == LOGIN and self.browser.command("GET", "url") == LOGIN:
-                    alert = element(self.browser, ".oxd-alert-content-text")
-                    if alert and self.browser.command("GET", alert + "/text").strip() == "Invalid credentials":
-                        return "failed"
+                    try:
+                        alert = element(self.browser, ".oxd-alert-content-text")
+                        if alert and self.browser.command("GET", alert + "/text").strip() == "Invalid credentials":
+                            return "failed"
+                    except StaleElementReference:
+                        pass
                 return None
 
+            final_observation = None
             try:
                 outcome = until(observe_outcome, seconds=SIGN_IN_CHECK_SECONDS)
+                if outcome is None:
+                    final_observation = observe_after_submit()
+                    if final_observation is True:
+                        outcome = "passed"
             except Exception:
                 outcome, reason = "needs_review", "sign_in_check_unavailable"
             else:
@@ -301,12 +316,16 @@ class BrowserCase:
                     return
                 if outcome == "failed":
                     reason = "sign_in_rejected"
+                elif final_observation is False:
+                    outcome = "failed"
+                    reason = "sign_in_expected_result_missing" if self.payload.get("sign_in_timeout_verdict") is True else None
                 else:
                     outcome = "needs_review"
                     reason = "dashboard_timeout" if rule == {"kind": "heading", "value": "Dashboard"} else "sign_in_check_timeout"
 
         self.outcomes[identity] = outcome
-        self.step_reasons[identity] = reason
+        if reason:
+            self.step_reasons[identity] = reason
         raise RuntimeError("Approved sign-in could not be verified")
 
     def perform_portable(self, operation):

@@ -2,12 +2,23 @@ import unittest
 from unittest.mock import patch
 
 from app.services import project_actions
-from app.services.generated_case_readiness import check_generated_case
+from app.services.generated_case_readiness import check_generated_case, step_replacements
 from app.services.project_actions import DROPDOWN_VERSION, EXTENDED_VERSION, VERSION
 from app.services.project_browser_plan import compile_case
 
 
 class PortableActionsTest(unittest.TestCase):
+    def test_readiness_replacements_do_not_edit_the_case_or_invent_checks(self):
+        case = {"procedure": [{"instruction": 'Navigate to "/orders"', "expected": "Everything looks correct"},
+                              {"instruction": 'Click "Save"', "expected": 'The page title equals "Saved"'}]}
+        plan, issues = compile_case(case, "https://qa.example.com", "qa.example.com",
+                                    action_library=DROPDOWN_VERSION)
+        replacements = step_replacements(case, plan, issues, action_library=DROPDOWN_VERSION)
+        self.assertEqual([(item["step_index"], item["field"], item["suggestion"]) for item in replacements],
+                         [(0, "instruction", 'Open "/orders"'), (0, "expected", None),
+                          (1, "expected", 'Page title is "Saved"')])
+        self.assertEqual(case["procedure"][0]["instruction"], 'Navigate to "/orders"')
+
     def compile(self, instruction, expected, library=VERSION):
         case = {"procedure": [{"instruction": instruction, "expected": expected}],
                 "public_data": [{"name": "Sample name", "value": "Taylor"}]}

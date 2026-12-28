@@ -9,6 +9,7 @@ from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browserstack_tunnel import BrowserStackTunnel
+from lab.webdriver import StaleElementReference
 from project_browser import ACTION_LIBRARY, ELEMENT_KEY, EXTENDED_ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, hold_local_browser, main
 from project_table import observe_table
 from project_dropdown import DropdownStepError, choose, resolve, selected
@@ -335,6 +336,7 @@ class ProjectBrowserTests(unittest.TestCase):
                 outcomes, reasons = {}, {}
                 case = BrowserCase(browser, {"url": LOGIN, "host": "opensource-demo.orangehrmlive.com"}, outcomes, reasons)
                 with (patch.object(case, "sign_in", side_effect=submit_error) as submit,
+                      patch.object(case, "observe", return_value=None),
                       patch("project_browser.until", return_value=None) as wait):
                     with self.assertRaisesRegex(RuntimeError, "could not be verified"):
                         case.sign_in_and_check(1, rule)
@@ -345,6 +347,28 @@ class ProjectBrowserTests(unittest.TestCase):
                     wait.assert_not_called()
                 self.assertEqual(outcomes, {"step:1": "needs_review"})
                 self.assertEqual(reasons, {"step:1": expected_message})
+
+    def test_sign_in_retries_stale_reads_without_resubmitting(self):
+        browser = ControlledBrowser("QA")
+        case = BrowserCase(browser, {"url": "https://qa.example.com/login", "host": "qa.example.com"}, {}, {})
+        with (patch.object(case, "sign_in") as submit,
+              patch.object(case, "observe", side_effect=[StaleElementReference(), True]) as observe):
+            case.sign_in_and_check(0, {"kind": "heading", "value": "Dashboard"})
+        submit.assert_called_once()
+        self.assertEqual(observe.call_count, 2)
+        self.assertEqual(case.outcomes, {"step:0": "passed"})
+
+    def test_sign_in_fails_when_the_expected_result_is_confirmed_missing_at_timeout(self):
+        browser = ControlledBrowser("QA")
+        case = BrowserCase(browser, {"url": "https://qa.example.com/login", "host": "qa.example.com",
+                                     "sign_in_timeout_verdict": True}, {}, {})
+        with (patch.object(case, "sign_in") as submit, patch.object(case, "observe", return_value=False),
+              patch("project_browser.until", return_value=None),
+              self.assertRaisesRegex(RuntimeError, "could not be verified")):
+            case.sign_in_and_check(0, {"kind": "heading", "value": "Dashboard"})
+        submit.assert_called_once()
+        self.assertEqual(case.outcomes, {"step:0": "failed"})
+        self.assertEqual(case.step_reasons, {"step:0": "sign_in_expected_result_missing"})
 
     def test_explicit_orangehrm_rejection_is_a_failure(self):
         browser = ControlledBrowser("QA")

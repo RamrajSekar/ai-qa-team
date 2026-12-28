@@ -31,7 +31,7 @@ export default function ExecutionEnvironmentFields({ projectId, value, onChange,
   const browserLabels: Record<string, string> = {
     local: "Local Chrome",
     browserstack: environment?.browserstack_connection === "own" ? "Bring Your Own BrowserStack" : "Managed BrowserStack",
-    ...(environment?.device_online ? { device: "Bring Your Own Device" } : {}),
+    ...(environment?.device_online ? { device: "AIQA Worker" } : {}),
   };
   useEffect(() => {
     const controller = new AbortController();

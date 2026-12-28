@@ -1,0 +1,37 @@
+name: Package AIQA Worker for Windows
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHON_VERSION: "3.12.10"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+      - name: Prepare the pinned Windows runtime
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'aiqa-worker'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $pythonZip = Join-Path $stage 'python.zip'
+          Invoke-WebRequest "https://www.python.org/ftp/python/$env:PYTHON_VERSION/python-$env:PYTHON_VERSION-embed-amd64.zip" -OutFile $pythonZip
+          Expand-Archive -LiteralPath $pythonZip -DestinationPath (Join-Path $stage 'python')
+          python -m pip install --target (Join-Path $stage 'python/Lib/site-packages') -r visual-runner/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python visual-runner/windows-worker/package_worker.py --python (Join-Path $stage 'python') --build "worker-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" --output (Join-Path $stage 'AIQA-Worker-Windows.zip')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AIQA-Worker-Windows
+          path: |
+            ${{ runner.temp }}/aiqa-worker/AIQA-Worker-Windows.zip
+            ${{ runner.temp }}/aiqa-worker/AIQA-Worker-Windows.sha256
+          if-no-files-found: error
