@@ -16,7 +16,7 @@ import ScenarioViewer from "@/components/scenarios/ScenarioViewer";
 import { DesignStats, DesignToolbar, DesignState, DesignBadge, designStatusLabel } from "./DesignWorkspace";
 import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
 import { IconAction } from "@/components/ui/icon-action";
-import TestDesignReview from "./TestDesignReview";
+import TestDesignReview, { TestCasePreview } from "./TestDesignReview";
 
 export interface CatalogCase {
   archived_at?: string | null;
@@ -340,30 +340,13 @@ function Catalog({ kind }: { kind: "scenarios" | "testcases" }) {
         automationEnabled={canApprove && enabled("project_automation")} onClose={() => setCreatingExecution(false)} />}
       {reviewCase && <WorkspaceDialog open visibleHeader title={`Review test case: ${reviewCase.title}`} heading={reviewCase.title}
         description={`${reviewCase.testcase_id} · ${reviewCase.archived_at ? "Archived" : "Test design"}`} onClose={() => { closeTestReview(); void loadSummaries(cases); }} className="workspace-dialog-wide">
-        <div className="design-page">{(reviewCase.description || reviewCase.purpose) && <p>{reviewCase.description || reviewCase.purpose}</p>}
-          {reviewCase.automation_generation_check && <details open={reviewCase.automation_generation_check.status === "needs_manual"}>
-            <summary>Generated draft automation check</summary>
-            {reviewCase.automation_generation_check.wording_fixes > 0 && <p>Standardized {reviewCase.automation_generation_check.wording_fixes} {reviewCase.automation_generation_check.wording_fixes === 1 ? "action or check" : "actions or checks"}.</p>}
-            {reviewCase.automation_generation_check.issues.length > 0
-              ? <><p>Review these items for manual testing.</p>
-                <ul className="list-disc pl-5">{reviewCase.automation_generation_check.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></>
-              : <p>The draft wording matched the available actions and checks. Check readiness against your saved environment before running.</p>}
-          </details>}
-          <details open><summary>Steps and expected results</summary><ol className="list-decimal pl-6 space-y-2">{reviewCase.steps.map((step, i) => <li key={i}><p>{step.description || step.action}</p><p>Expected result — {step.expected || "No explicit expected result recorded"}</p></li>)}</ol></details>
-          {(reviewCase.knowledge_version_id || reviewCase.requirements_context_id) && <details>
-            <summary>Test context</summary>
-            <p>Release: {reviewCase.target_release || "Current"}</p>
-            <p>Purpose: {reviewCase.purpose}</p>
-            <p>Role: {reviewCase.role || "Not specified"}</p>
-            <p>Preconditions: {reviewCase.preconditions?.join("; ")}</p>
-            <p>Assertions: {reviewCase.assertions?.join("; ")}</p>
-          </details>}
-          {(manualEnabled || enabled("product_knowledge", "story_analysis")) && <TestDesignReview key={`${reviewCase.testcase_id}:${reviewCase.updated_at || ""}`} testcase={reviewCase} projectId={projectId} canApprove={canApprove} executionReview={executionReview} onApproved={() => {
+        <div className="design-page">
+          {(manualEnabled || enabled("product_knowledge", "story_analysis")) ? <TestDesignReview key={`${reviewCase.testcase_id}:${reviewCase.updated_at || ""}`} testcase={reviewCase} projectId={projectId} canApprove={canApprove} executionReview={executionReview} onApproved={() => {
             closeTestReview();
             setApprovalMessage("Test case approved.");
             setCases(rows => rows.map(row => row.testcase_id === reviewCase.testcase_id ? { ...row, status: "approved" } : row));
             void load();
-          }} />}
+          }} /> : <TestCasePreview testcase={reviewCase} />}
         </div>
       </WorkspaceDialog>}
       {archiveCase && <WorkspaceDialog open visibleHeader title={`Archive ${archiveCase.testcase_id}?`}

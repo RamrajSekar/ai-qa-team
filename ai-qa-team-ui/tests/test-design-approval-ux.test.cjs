@@ -4,7 +4,7 @@ const base=process.env.FEATURE_UI_URL||'http://127.0.0.1:3123';let browser;
 before(async()=>{browser=await chromium.launch({channel:'msedge',headless:true});});after(async()=>browser?.close());
 async function fixture(t,{admin=true,missingExpected=false,adminOnly=false,approvalFails=false}={}){
  const context=await browser.newContext();t.after(()=>context.close());await context.addCookies([{name:'access_token',value:'synthetic-only',url:base}]);
- const testcase={testcase_id:'TC1',project_id:'P1',scenario_id:'SC1',title:'Open login page',status:'draft',steps:[{action:'Open the login page',expected:missingExpected?'':'Login page is visible'}]};
+ const testcase={testcase_id:'TC1',project_id:'P1',scenario_id:'SC1',title:'Open login page',status:'draft',steps:[{action:'Open the login page',expected:missingExpected?'':'Login page is visible'}],automation_generation_check:{status:'needs_manual',wording_fixes:0,issues:['Original generated wording needs review.']}};
  const state={approval_policy:{admin_only:adminOnly,can_approve:admin||!adminOnly},active_version_id:null,review_required:true,context_ready:true,context_error:null,current_context:{story_snapshot:{acceptance_criteria:'The login page is visible.'},knowledge_version_id:null,story_analysis_id:null,source_context_changed:false},approved_expected_rules:[],versions:[]};let saves=0,approvals=0,saved;
  await context.route('http://feature-api.test/**',async route=>{
   const request=route.request(),url=new URL(request.url());const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'content-type','access-control-allow-methods':'GET,POST,OPTIONS'};
@@ -32,6 +32,23 @@ test('optional review fields do not block saving; approval requires review of sa
 });
 test('missing per-step expected result explains disabled save',async t=>{
  const{page}=await fixture(t,{missingExpected:true});await page.getByText('Each test step needs an action and an expected result.',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Save test case draft'}).isDisabled(),true);await page.getByLabel('Expected result 1',{exact:true}).fill('Login page is visible');assert.equal(await page.getByRole('button',{name:'Save test case draft'}).isEnabled(),true);
+});
+
+test('an approved successor replaces the generated preview and seeds the editor',async t=>{
+ const {page}=await fixture(t);
+ await page.getByText('Original generated wording needs review.',{exact:true}).waitFor();
+ await page.getByLabel('Expected result 1',{exact:true}).fill('The login form is visible');
+ await page.getByRole('button',{name:'Save test case draft'}).click();
+ await page.getByLabel('I reviewed the saved test steps, expected results and source links.').check();
+ await page.getByRole('button',{name:'Approve Test Case',exact:true}).click();
+ await page.getByRole('status').filter({hasText:'Test case approved.'}).waitFor();
+ await page.getByRole('button',{name:'Review test case',exact:true}).click();
+ await page.getByText('Approved steps and expected results',{exact:true}).waitFor();
+ await page.getByText('Expected result — The login form is visible',{exact:true}).waitFor();
+ assert.equal(await page.getByText('Generated draft automation check',{exact:true}).count(),0);
+ assert.equal(await page.getByText('Expected result — Login page is visible',{exact:true}).count(),0);
+ await page.getByText('Review & approve test case',{exact:true}).click();
+ assert.equal(await page.getByLabel('Expected result 1',{exact:true}).inputValue(),'The login form is visible');
 });
 test('project member can prepare draft but cannot see approval action',async t=>{
  const{page}=await fixture(t,{admin:false,adminOnly:true});await page.getByText('A project administrator must approve the saved draft. You can prepare it for review.',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Approve Test Case',exact:true}).count(),0);await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await shot(page,'review-mobile');
