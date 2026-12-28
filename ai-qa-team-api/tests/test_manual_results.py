@@ -81,6 +81,67 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
     async def create_execution(self,**fields):
         return await self.client.post(self.base+'/executions',json={'title':'Release checks','release_cycle':'Release 2 / Cycle A','cases':[{'testcase_id':'TC1','version_id':self.version['version_id']}],'idempotency_key':'e'*32,**fields})
 
+    async def test_clone_completed_manual_execution_resets_results_and_is_idempotent(self):
+        created = await self.create_execution(environment_id="E1")
+        source_id = created.json()["execution_id"]
+        await self.record(execution_id=source_id, environment_id=None)
+        path = self.base + "/executions/" + source_id
+        original = (await self.client.get(path)).json()
+        self.assertEqual(original["lifecycle"], "completed")
+
+        request = {"title": "Repeat release checks", "release_cycle": "Cycle B", "idempotency_key": "d" * 32}
+        response = await self.client.post(path + "/clone", json=request)
+        self.assertEqual(response.status_code, 201, response.text)
+        clone_id = response.json()["execution_id"]
+        self.assertNotEqual(clone_id, source_id)
+        clone = (await self.client.get(self.base + "/executions/" + clone_id)).json()
+        self.assertEqual(clone["manifest"]["title"], request["title"])
+        self.assertEqual(clone["manifest"]["release_cycle"], "Cycle B")
+        self.assertEqual(clone["manifest"]["environment"], original["manifest"]["environment"])
+        self.assertEqual(clone["manifest"]["cases"], original["manifest"]["cases"])
+        self.assertEqual(clone["lifecycle"], "not_started")
+        self.assertEqual(clone["results"], [])
+        self.assertEqual((await self.client.get(path)).json(), original)
+        self.assertEqual((await self.client.post(path + "/clone", json=request)).json(), response.json())
+        self.assertEqual((await self.client.post(path + "/clone", json={**request, "title": "Other"})).status_code, 409)
+        other_project = await self.client.post(path.replace("/P1/", "/P2/") + "/clone", json=request)
+        self.assertEqual(other_project.status_code, 404)
+
+    async def test_cloning_automated_execution_requires_admin_and_does_not_copy_a_job(self):
+        self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2)
+        version = {"version_id": self.version["version_id"], "content_digest": "approved-digest", "case": {
+            "title": "Open the login form",
+            "procedure": [{"instruction": "Open the environment URL", "expected": "The login form is visible"}],
+        }}
+        request = {"title": "Release check", "release_cycle": "Cycle 1", "environment_id": "E1", "browser": "local",
+                   "idempotency_key": "b" * 32, "cases": [{"testcase_id": "TC1", "version_id": version["version_id"]}]}
+
+        async def project_admin(project, user):
+            return {}, {"role": "ADMIN"}
+
+        with (patch.object(routes, "require_project_admin", new=project_admin),
+              patch.object(settings.features, "project_automation", True),
+              patch.object(settings, "app_env", "test"),
+              patch.object(TestResults, "eligible", return_value=(version, None))):
+            created = await self.client.post(self.base + "/executions/automated", json=request)
+            self.assertEqual(created.status_code, 201, created.text)
+            source = self.db["manual_test_executions"].docs[0]
+            source.update(lifecycle="completed", case_runs=[{"verdict": "passed", "checks": {"step:0": "passed"}}],
+                          github_run_id="123", execution_token="used-token", dispatch_requested_by="tester", mode_locked=True)
+            path = self.base + "/executions/" + source["execution_id"] + "/clone"
+            clone_request = {"title": "Repeat automated check", "release_cycle": "Cycle 2", "idempotency_key": "d" * 32}
+            self.assertEqual((await self.client.post(path, json=clone_request)).status_code, 403)
+            with patch.object(routes, "require_project_member", new=project_admin):
+                response = await self.client.post(path, json=clone_request)
+                self.assertEqual(response.status_code, 201, response.text)
+                clone = self.db["manual_test_executions"].docs[-1]
+                self.assertEqual(clone["lifecycle"], "not_started")
+                self.assertEqual(clone["manifest"]["browser"], "local")
+                self.assertEqual(clone["case_runs"], [{"verdict": None, "checks": {}}])
+                for field in ("github_run_id", "execution_token", "dispatch_requested_by", "mode_locked"):
+                    self.assertNotIn(field, clone)
+                self.assertEqual(source["case_runs"][0]["verdict"], "passed")
+
     async def test_saved_execution_can_change_mode_until_it_starts(self):
         await self.create_execution()
         execution = self.db["manual_test_executions"].docs[0]
