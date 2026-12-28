@@ -16,7 +16,7 @@ async function fixture(t,{admin=true,missingExpected=false,adminOnly=false,appro
   if(url.pathname==='/projects/P1/test-results')json={TC1:{approved_version_id:state.active_version_id,manual:null,automated:null}};
   const root='/projects/P1/test-design/cases/TC1';
   if(url.pathname===root){
-   if(request.method()==='POST'){saves++;const body=request.postDataJSON();saved=body;assert.deepEqual(body.case.assertions,[]);assert.deepEqual(body.case.cleanup,[]);assert.deepEqual(body.case.acceptance_criteria_refs,[]);assert.deepEqual(body.case.rule_references,[]);const content={...body.case,public_data:Object.fromEntries(body.case.public_data.map(item=>[item.name,item.value]))};json={version_id:'a'.repeat(32),status:'draft',stale:false,case:content,content_digest:'b'.repeat(64)};state.versions=[json];}
+   if(request.method()==='POST'){saves++;const body=request.postDataJSON();saved=body;assert.deepEqual(body.case.assertions,[]);assert.deepEqual(body.case.cleanup,[]);assert.deepEqual(body.case.acceptance_criteria_refs,[]);assert.deepEqual(body.case.rule_references,[]);const content={...body.case,public_data:Object.fromEntries(body.case.public_data.map(item=>[item.name,item.value]))};json={version_id:'a'.repeat(32),status:'draft',stale:false,case:content,content_digest:'b'.repeat(64),created_by:'editor',created_by_display_name:'Editor Fixture',created_at:'2026-11-13T11:00:00Z',parent_version_id:body.parent_version_id};state.versions=[json];}
    else json=state;
   }
   if(url.pathname===root+'/'+'a'.repeat(32)+'/approve'){approvals++;if(approvalFails)return route.fulfill({status:409,headers,json:{detail:'Draft changed; refresh before approving.'}});assert.equal(admin||!adminOnly,true);Object.assign(state.versions[0],{status:'approved',approved_by:'reviewer',approved_by_display_name:'Reviewer Fixture',approved_by_project_role:admin?'ADMIN':'TESTER',approved_at:'2026-11-13T12:00:00Z',approval_policy:adminOnly?'admin_required':'project_member_allowed'});state.active_version_id='a'.repeat(32);state.review_required=false;json=state.versions[0];}
@@ -47,6 +47,12 @@ test('an approved successor replaces the generated preview and seeds the editor'
  await page.getByText('Expected result — The login form is visible',{exact:true}).waitFor();
  assert.equal(await page.getByText('Generated draft automation check',{exact:true}).count(),0);
  assert.equal(await page.getByText('Expected result — Login page is visible',{exact:true}).count(),0);
+ const history = page.getByRole('region',{name:'Change history'});
+ assert.equal(await history.getByText(/Saved by Editor Fixture/).count(),1);
+ assert.equal(await history.getByText(/Approved by Reviewer Fixture/).count(),1);
+ assert.deepEqual(await history.locator('time').evaluateAll(items=>items.map(item=>item.dateTime)),
+  ['2026-11-13T11:00:00Z','2026-11-13T12:00:00Z']);
+ assert.equal(await page.getByText('Saved version history and exports',{exact:true}).count(),0);
  await page.getByText('Review & approve test case',{exact:true}).click();
  assert.equal(await page.getByLabel('Expected result 1',{exact:true}).inputValue(),'The login form is visible');
 });
