@@ -273,6 +273,24 @@ class KnowledgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Preserve verbatim steps mapped to an approved business flow", request.system_prompt)
             self.assertEqual(cases[0]["procedure"], case["procedure"])
             self.assertNotIn("approved", cases[0])
+            self.assertEqual(cases[0]["automation_generation_check"]["status"], "needs_manual")
+
+            ready_case = {**case, "procedure": [
+                {"instruction": 'Navigate to “/drafts”', "expected": 'The heading “Drafts” appears.'},
+                {"instruction": 'Click "Save"', "expected": 'Text "Draft saved" is displayed.'},
+            ], "assertions": ['The text "Draft saved" appears.']}
+            self.usage.execute.reset_mock()
+            self.usage.execute.return_value.text = json.dumps({"testcases": [ready_case]})
+            cases, _ = await design.testcases("P1", self.user, scenario, 1)
+            self.usage.execute.assert_awaited_once()
+            self.assertEqual(cases[0]["procedure"], [
+                {"instruction": 'Open "/drafts"', "expected": '"Drafts" heading is visible'},
+                {"instruction": 'Click "Save"', "expected": 'Text "Draft saved" is visible'},
+            ])
+            self.assertEqual(cases[0]["assertions"], ['Text "Draft saved" is visible'])
+            self.assertEqual(cases[0]["automation_generation_check"], {
+                "status": "supported_wording", "wording_fixes": 4, "issues": [],
+            })
         scenario["knowledge_version_id"] = "f" * 32
         with self.assertRaises(HTTPException): await KnowledgeTestDesign(self.db, self.usage).testcases("P1", self.user, scenario, 1)
 
