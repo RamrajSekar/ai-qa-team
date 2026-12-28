@@ -1,4 +1,6 @@
 from time import time
+from base64 import b64encode
+from io import BytesIO
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -6,7 +8,9 @@ from unittest.mock import AsyncMock, patch
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
 import jwt
+from PIL import Image
 
+from app.routes.test_result_routes import GithubBrowserReport
 from app.services import github_browserstack as hosted
 
 
@@ -41,6 +45,31 @@ class HostedIdentityTest(unittest.TestCase):
 
 
 class HostedExecutionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_remote_snapshot_requires_opt_in_failure_and_non_login_step(self):
+        image = BytesIO()
+        Image.new("RGB", (10, 10), "white").save(image, format="PNG")
+        png = b64encode(image.getvalue()).decode()
+        for binding in ("github_run_id", "device_dispatch"):
+            for enabled, action, verdict, expected in (
+                (True, "click", "failed", True),
+                (False, "click", "failed", False),
+                (True, "sign_in", "failed", False),
+                (True, "sign_in", "needs_review", False),
+            ):
+                with self.subTest(binding=binding, enabled=enabled, action=action, verdict=verdict):
+                    row = {"execution_id": "execution", "remote_session_id": "remote",
+                           "manifest": {"environment": {"capture_failure_snapshot": enabled},
+                           "cases": [{"plan": {"steps": [{"action": {"kind": action}}], "assertions": []}}]}}
+                    rows = SimpleNamespace(find_one=AsyncMock(return_value=row),
+                        update_one=AsyncMock(side_effect=[SimpleNamespace(matched_count=0), SimpleNamespace(matched_count=1)]))
+                    report = GithubBrowserReport(checks={"step:0": verdict}, cleanup=True, step_reasons={},
+                                                 snapshot={"step": "step:0", "png": png})
+                    slots = SimpleNamespace(delete_one=AsyncMock())
+                    await hosted.finish({"approved_visual_execution_slots": slots}, rows,
+                                        hosted.scope_for("PRJ", "execution"), "123", report, binding=binding)
+                    outcome = rows.update_one.await_args.args[1]["$set"]["case_runs"][0]
+                    self.assertEqual("automatic_snapshot" in outcome, expected)
+
     async def test_another_run_cannot_claim_or_read_credentials(self):
         rows = SimpleNamespace(find_one=AsyncMock(side_effect=[None, {"github_run_id": "123"}]))
         with patch("app.workers.project_execution_worker.private_payload", new_callable=AsyncMock) as credentials:

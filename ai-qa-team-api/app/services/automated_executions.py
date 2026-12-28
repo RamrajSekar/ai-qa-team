@@ -206,7 +206,7 @@ class AutomatedExecutions:
                     "credential_role": payload.credential_role, "environment": {"host": host, **{key: env.get(key) for key in
                         ("env_id", "name", "env_type", "base_url", "revision")}}}
         selection["environment"]["headed"] = payload.browser in {"local", "device"} and env.get("default_headed") is True
-        selection["environment"]["capture_failure_snapshot"] = payload.browser == "local" and env.get("capture_failure_snapshot") is True
+        selection["environment"]["capture_failure_snapshot"] = env.get("capture_failure_snapshot") is True
         return selection, cases
 
     async def change_mode(self, project, execution_id, actor, selection):

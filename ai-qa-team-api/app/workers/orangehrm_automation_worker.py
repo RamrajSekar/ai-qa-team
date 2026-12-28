@@ -89,8 +89,7 @@ class OrangeHRMWorker:
         env = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
         }}
-        capture = (failure_evidence is not None and payload["browser"] == "local"
-                   and payload.get("capture_failure_snapshot") is True and payload.get("url") == LOGIN_URL)
+        capture = failure_evidence is not None and payload.get("capture_failure_snapshot") is True
         process = await asyncio.create_subprocess_exec(settings.visual_runner_python, "-I", "-c", launch,
             str(runner.parent), str(runner), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192 + MAX_AUTOMATIC_BASE64 if capture else 8192)

@@ -60,6 +60,7 @@ async def private_payload(db, row, case, *, external_worker=False):
     if issues or plan != case["plan"]:
         raise HTTPException(409, "Review the case before running automation.")
     payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": "local" if browser == "device" else browser}
+    payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
     if any(step["action"]["kind"] == "sign_in" for step in plan["steps"]):
         role = manifest["credential_role"]
         credential = next((item for item in env.get("credentials", []) if item.get("role") == role
@@ -70,7 +71,6 @@ async def private_payload(db, row, case, *, external_worker=False):
         payload["credentials"] = {"username": credential["username"], "password": password}
     if browser == "local":
         payload.update(chrome=settings.visual_runner_chrome, driver=settings.visual_runner_driver, headed=saved.get("headed") is True)
-        payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
     elif browser == "device":
         payload["headed"] = saved.get("headed") is True
         payload["report_local_session"] = True

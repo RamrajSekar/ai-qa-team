@@ -184,6 +184,24 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.record(execution_id=execution_id, environment_id=None)).status_code, 201)
         self.assertTrue(self.db["manual_test_executions"].docs[0]["mode_locked"])
 
+    async def test_manual_creation_identifies_the_stale_case_without_creating_a_partial_execution(self):
+        selected = [{"testcase_id": "TC1", "version_id": self.version["version_id"]},
+                    {"testcase_id": "TC2", "version_id": "2" * 32}]
+
+        async def eligible(project, testcase):
+            return ((self.version, None) if testcase == "TC1"
+                    else (None, "Review and approve the source scenario before test design approval."))
+
+        with patch.object(TestResults, "eligible", side_effect=eligible):
+            rejected = await self.create_execution(cases=selected)
+            self.assertEqual(rejected.status_code, 409)
+            cases = rejected.json()["detail"]["cases"]
+            self.assertEqual(cases[0], {**selected[0], "issues": []})
+            self.assertEqual(cases[1]["testcase_id"], "TC2")
+            self.assertIn("source scenario", cases[1]["issues"][0])
+            self.assertEqual(self.db["manual_test_executions"].docs, [])
+            self.assertEqual((await self.create_execution(cases=selected[:1])).status_code, 201)
+
     async def test_production_api_can_queue_local_without_local_binaries(self):
         self.db["environments"].docs[0].update(base_url="https://qa.example.com/login", revision=2,
                                               default_headed=True, capture_failure_snapshot=True)

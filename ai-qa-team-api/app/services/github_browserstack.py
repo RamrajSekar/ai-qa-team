@@ -148,6 +148,7 @@ async def claim(db, rows, scope, run_id, *, binding="github_run_id"):
 
 async def finish(db, rows, scope, run_id, report, *, binding="github_run_id"):
     from app.services.automated_executions import utcnow
+    from app.services.manual_test_snapshots import automatic_snapshot
     from app.workers.orangehrm_automation_worker import sign_in_messages
     from app.workers.project_execution_worker import check_ids
 
@@ -176,9 +177,18 @@ async def finish(db, rows, scope, run_id, report, *, binding="github_run_id"):
     elif "failed" in checks.values():
         verdict, reason = "failed", None
     case = {"checks": checks, "step_reasons": messages, "reason": reason, "verdict": verdict}
+    snapshot = getattr(report, "snapshot", None)
+    evidence = None
+    if (snapshot and verdict == "failed" and row.get("remote_session_id") and not messages
+            and row["manifest"].get("environment", {}).get("capture_failure_snapshot") is True
+            and snapshot.step not in sign_in_steps):
+        evidence = automatic_snapshot(snapshot.model_dump(), checks)
     for active, terminal in (("cancelling", "cancelled"), ("running", "completed"), ("cancelling", "cancelled")):
+        result = {**case, "verdict": "cancelled" if active == "cancelling" else verdict}
+        if evidence and active == "running":
+            result["automatic_snapshot"] = evidence
         changed = await rows.update_one({**fence, "lifecycle": active, "lease_expires_at": {"$gt": utcnow()}},
-            {"$set": {"lifecycle": terminal, "case_runs": [{**case, "verdict": "cancelled" if active == "cancelling" else verdict}]}})
+            {"$set": {"lifecycle": terminal, "case_runs": [result]}})
         if changed.matched_count:
             if confirmed:
                 await db["approved_visual_execution_slots"].delete_one({"_id": slot_for(row), "run_id": row["execution_id"], "token": run_id})

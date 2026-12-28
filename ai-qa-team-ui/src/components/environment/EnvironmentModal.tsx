@@ -281,7 +281,7 @@ function TabExecution({ form, updateField }: TabProps) {
           onChange={event => updateField("capture_failure_snapshot", event.target.checked)} />
         Capture snapshot on failed steps
       </label>
-      <p className="workspace-metadata">Local Chrome can capture the OrangeHRM Dashboard heading. You can upload reviewed login or timeout evidence manually.</p>
+      <p className="workspace-metadata">Automatic capture applies to supported failures. You can also upload snapshots manually.</p>
     </motion.div>
   );
 }

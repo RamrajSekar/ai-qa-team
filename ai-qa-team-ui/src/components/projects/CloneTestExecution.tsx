@@ -34,7 +34,8 @@ export default function CloneTestExecution({ projectId, source, onClose }: {
         method: "POST", body: JSON.stringify({ ...content, idempotency_key: key }), signal: AbortSignal.timeout(30000),
       });
       if (!reply.ok || typeof reply.data?.execution_id !== "string") {
-        throw new Error(typeof reply.data?.detail === "string" ? reply.data.detail : "Could not confirm the copy. Retry with the same details.");
+        const detail = reply.data?.detail;
+        throw new Error(typeof detail === "string" ? detail : detail?.message || "Could not confirm the copy. Retry with the same details.");
       }
       router.push(`${root}/test-execution?execution=${encodeURIComponent(reply.data.execution_id)}`);
       onClose();
