@@ -22,6 +22,7 @@ from app.services.test_results import TestResults
 
 EXECUTIONS = "manual_test_executions"  # Existing execution history and erasure scope.
 TERMINAL = {"passed", "failed", "blocked", "needs_review", "cancelled"}
+LOCAL_BROWSER_HOLD_SECONDS = 60
 
 
 class AutomationReadinessInput(Contract):
@@ -93,6 +94,7 @@ class AutomatedExecutions:
         require_available()
         rows = await self.db["environments"].find(
             {"project_id": project}, {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "default_headed": 1,
+                                    "keep_browser_open_after_run": 1,
                                     "credentials.role": 1, "credentials.password_configured": 1, "browserstack_connection": 1,
                                     "execution_device.last_seen": 1, "execution_device.expires_at": 1},
         ).limit(100).to_list(100)
@@ -115,6 +117,7 @@ class AutomatedExecutions:
                 browsers.append("device")
             choices.append({"env_id": row["env_id"], "name": row.get("name") or row.get("env_type") or row["env_id"],
                 "default_headed": row.get("default_headed") is True,
+                "keep_browser_open_after_run": row.get("default_headed") is True and row.get("keep_browser_open_after_run") is True,
                 "roles": [item["role"] for item in row.get("credentials", []) if item.get("password_configured")],
                 "browserstack_connection": connection, "device_online": bool(device_online), "browsers": browsers})
         return choices
@@ -166,6 +169,7 @@ class AutomatedExecutions:
             raise HTTPException(422, "Select each case once.")
         env = await self.db["environments"].find_one({"project_id": project, "env_id": payload.environment_id},
             {"_id": 0, "env_id": 1, "env_type": 1, "name": 1, "base_url": 1, "revision": 1, "default_headed": 1,
+             "keep_browser_open_after_run": 1,
              "capture_failure_snapshot": 1, "browserstack_connection": 1, "execution_device.id": 1,
              "execution_device.last_seen": 1, "execution_device.expires_at": 1,
              "credentials.role": 1, "credentials.password_configured": 1, "credentials.credential_id": 1})
@@ -206,7 +210,9 @@ class AutomatedExecutions:
                     "credential_role": payload.credential_role, "environment": {"host": host, **{key: env.get(key) for key in
                         ("env_id", "name", "env_type", "base_url", "revision")}}}
         selection["environment"]["headed"] = payload.browser in {"local", "device"} and env.get("default_headed") is True
-        selection["environment"]["capture_failure_snapshot"] = payload.browser == "local" and env.get("capture_failure_snapshot") is True
+        selection["environment"]["capture_failure_snapshot"] = env.get("capture_failure_snapshot") is True
+        if payload.browser == "local" and selection["environment"]["headed"] and env.get("keep_browser_open_after_run") is True:
+            selection["environment"]["keep_browser_open_after_run"] = True
         return selection, cases
 
     async def change_mode(self, project, execution_id, actor, selection):
@@ -320,3 +326,14 @@ class AutomatedExecutions:
             return {"lifecycle": "completed"}
         updated = await self.rows.update_one(queued, {"$set": {"github_run_id": run_id}})
         return {"lifecycle": "queued" if updated.matched_count else "cancelled"}
+
+    async def close_local_browser(self, project, execution_id):
+        require_available()
+        result = await self.rows.update_one(
+            {"project_id": project, "execution_id": execution_id, "schema_version": POLICY,
+             "lifecycle": "running", "manifest.browser": "local", "manifest.environment.headed": True,
+             "browser_hold.closes_at": {"$gt": utcnow()}},
+            {"$set": {"browser_hold.close_requested": True}},
+        )
+        if not result.matched_count:
+            raise HTTPException(409, "This execution has no browser waiting to close. Refresh for its current status.")

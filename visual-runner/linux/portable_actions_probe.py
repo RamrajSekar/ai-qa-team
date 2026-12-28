@@ -2,13 +2,14 @@
 import base64
 
 from lab.sample import HTML
-from project_browser import ACTION_LIBRARY, execute
+from project_browser import ACTION_LIBRARY, execute, failure_snapshot
 
 
 HOST = "fixture.example"
 ORIGIN = f"https://{HOST}"
 PAGE = ORIGIN + "/sample"
 FORM = HTML.replace(b"</main>", b"""
+<h2 style="position:absolute;top:530px;left:450px;width:max-content">Orders</h2>
 <input id="notice" type="checkbox" aria-label="Send notice" style="top:480px">
 <button type="button" style="top:570px">Duplicate</button>
 <button type="button" style="top:660px">Duplicate</button>
@@ -60,3 +61,14 @@ def verify(browser):
         if any(state != final_state for state in results.values()):
             print("Controlled action results:", ", ".join(f"{step} {state}" for step, state in results.items()))
             raise RuntimeError("Portable action capability check did not meet expectations")
+    plan = {"action_library": ACTION_LIBRARY, "assertions": [], "steps": [
+        {"action": {"kind": "open_view", "value": "/sample"}, "check": {"kind": "heading", "value": "Orders"}},
+        {"action": {"kind": "activate", "target": "Confirm synthetic order"}, "check": {"kind": "title", "value": "Wrong title"}},
+    ]}
+    payload = {"url": PAGE, "host": HOST, "browser": "browserstack", "plan": plan, "capture_failure_snapshot": True}
+    outcomes = {"step:0": "not_run", "step:1": "not_run"}
+    execute(route, payload, outcomes)
+    snapshot = failure_snapshot(route, payload, outcomes)
+    if not snapshot or snapshot["step"] != "step:1" or not base64.b64decode(snapshot["png"]).startswith(b"\x89PNG\r\n\x1a\n"):
+        raise RuntimeError("Controlled BrowserStack failure crop was not captured")
+    print("BrowserStack captured a bounded approved heading for the failed step.")

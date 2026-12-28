@@ -38,6 +38,13 @@ for manual execution. Custom select widgets, arbitrary JavaScript,
 user-supplied selectors, frame switching and shadow-root traversal are
 outside this adapter. The runner does not retry an uncertain action.
 
+For local debugging, enable **Headed** and **Keep browser open after run** in
+the project environment, then create an automated execution using Local Chrome.
+Only the final case's browser stays open. Close it from Test Execution, close
+its last window on the worker's desktop, or wait for the 60-second inspection
+window to expire. The run finishes after cleanup. BrowserStack, paired devices
+and headless Local Chrome use their regular cleanup.
+
 Use the BrowserStack synthetic probe's `portable_actions` input for a
 single-session capability check against an embedded fixture. It covers
 all eight common action types and the ambiguous-target stop. The fixture

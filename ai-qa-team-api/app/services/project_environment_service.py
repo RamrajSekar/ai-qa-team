@@ -44,6 +44,10 @@ def prepare_document(env, env_id, existing=None):
     document = env.model_dump(exclude={"env_id", "credentials", "clear_auth_token"})
     if "capture_failure_snapshot" not in env.model_fields_set:
         document["capture_failure_snapshot"] = existing.get("capture_failure_snapshot") is True
+    if "keep_browser_open_after_run" not in env.model_fields_set:
+        document["keep_browser_open_after_run"] = existing.get("keep_browser_open_after_run") is True
+    if not env.default_headed:
+        document["keep_browser_open_after_run"] = False
     if "browserstack_connection" not in env.model_fields_set or not settings.project_automation_byo:
         document["browserstack_connection"] = existing.get("browserstack_connection", "managed")
     document.update({"project_id": existing.get("project_id", env.project_id), "env_id": env_id,

@@ -38,6 +38,7 @@ export interface Environment {
   default_browser: BrowserType;
   browserstack_connection?: BrowserStackConnection;
   default_headed: boolean;
+  keep_browser_open_after_run?: boolean;
   capture_failure_snapshot?: boolean;
   default_timeout_ms: number;
 }
@@ -62,6 +63,7 @@ export interface EnvironmentFormState {
   default_browser: BrowserType;
   browserstack_connection: BrowserStackConnection;
   default_headed: boolean;
+  keep_browser_open_after_run: boolean;
   capture_failure_snapshot: boolean;
   default_timeout_ms: number;
 }

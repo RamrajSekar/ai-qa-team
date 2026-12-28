@@ -1,4 +1,5 @@
 """Append-only version-linked results. No browser, provider, secrets or legacy queue."""
+import asyncio
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -56,7 +57,8 @@ class TestResults:
             return None, "Enable test design review and approve a current test design before recording results."
         version = next((v for v in state["versions"] if v["version_id"] == state["active_version_id"] and v["status"] == "approved"), None)
         if not version or state["review_required"]:
-            return None, "Review and approve a current test design first. Draft or stale designs cannot receive a new result."
+            return None, (state.get("context_error") or
+                          "Review and approve the current test design before running this case.")
         return version, None
 
     async def history(self, project, case, skip=0):
@@ -121,15 +123,37 @@ class TestResults:
             record = existing
         return {"execution_id": record["execution_id"]}
 
+    async def check_manual_cases(self, project, cases):
+        if len({item.testcase_id for item in cases}) != len(cases):
+            raise HTTPException(422, "Select each case once.")
+
+        async def check_case(selected):
+            try:
+                version, reason = await self.eligible(project, selected.testcase_id)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                version, reason = None, "This test case is no longer available in the project."
+            if version and version["version_id"] != selected.version_id:
+                version, reason = None, "Approval changed. Refresh the Test Cases list and select the current version."
+            return selected, version, reason
+
+        return await asyncio.gather(*(check_case(item) for item in cases))
+
+    @staticmethod
+    def manual_case_status(checks):
+        return [{**selected.model_dump(), "issues": [] if version else [reason or "The case needs a current approval."]}
+                for selected, version, reason in checks]
+
     async def prepare_manual_execution(self, project, payload):
-        if not payload.title.strip() or not payload.release_cycle.strip(): raise HTTPException(422, "Enter a title and Release/Cycle details.")
-        if len({item.testcase_id for item in payload.cases}) != len(payload.cases): raise HTTPException(422, "Select each case once.")
-        pinned = []
-        for selected in payload.cases:
-            await self.case_exists(project, selected.testcase_id)
-            version, reason = await self.eligible(project, selected.testcase_id)
-            if not version or version["version_id"] != selected.version_id: raise HTTPException(409, reason or "A selected approval changed. Refresh your selection.")
-            pinned.append({"testcase_id": selected.testcase_id, "specification": self.specification(version)})
+        if not payload.title.strip() or not payload.release_cycle.strip():
+            raise HTTPException(422, "Enter a title and Release/Cycle details.")
+        checks = await self.check_manual_cases(project, payload.cases)
+        if any(not version for _, version, _ in checks):
+            raise HTTPException(409, {"message": "Some selected cases need review before execution.",
+                                      "cases": self.manual_case_status(checks)})
+        pinned = [{"testcase_id": selected.testcase_id, "specification": self.specification(version)}
+                  for selected, version, _ in checks]
         return {"title": payload.title.strip(), "release_cycle": payload.release_cycle.strip(), "mode": "manual", "adapter": "human-report-v1",
                     "environment": await self.environment(project, payload.environment_id), "cases": pinned}
 
@@ -202,6 +226,7 @@ class TestResults:
             return {"execution_id": execution_id, "manifest": manifest, "results": [],
                     "manifest_digest": execution["manifest_digest"],
                     "case_runs": runs, "completed_count": completed, "lifecycle": execution["lifecycle"],
+                    "browser_hold": execution.get("browser_hold") if execution["lifecycle"] == "running" else None,
                     "mode_locked": bool(execution.get("mode_locked") or execution.get("dispatch_requested_by"))}
         records = await self.db["test_results"].find({"project_id": project, "execution_id": execution_id}).limit(10).to_list(10)
         public = {key: execution[key] for key in ("execution_id", "schema_version", "project_id", "manifest", "manifest_digest", "created_by", "created_at")}

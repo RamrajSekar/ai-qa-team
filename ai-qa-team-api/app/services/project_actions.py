@@ -13,9 +13,10 @@ def relative_view(value):
 
 
 def approved_data(case):
-    return {item["name"]: item["value"] for item in case.get("public_data", [])
-            if isinstance(item.get("value"), str) and 0 < len(item["value"]) <= 200
-            and all(character.isprintable() for character in item["value"])}
+    data = case.get("public_data") or {}
+    entries = data.items() if isinstance(data, dict) else ((item.get("name"), item.get("value")) for item in data)
+    return {name: value for name, value in entries if isinstance(name, str) and isinstance(value, str)
+            and 0 < len(value) <= 200 and all(character.isprintable() for character in value)}
 
 
 def compile_check(text, data):

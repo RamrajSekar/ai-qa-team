@@ -12,7 +12,7 @@ from app.services.test_results import TestResults
 from app.services.automated_executions import EXECUTIONS, AutomationReadinessInput, AutomatedExecutionInput, AutomatedExecutions, ExecutionModeInput, StartExecutionInput, utcnow
 from app.services import github_browserstack, project_execution_devices
 from app.services.project_browser_plan import available as project_automation_available
-from app.services.manual_test_snapshots import IMAGE_FORMATS, MAX_BYTES, MAX_IMAGES, ManualTestSnapshots
+from app.services.manual_test_snapshots import IMAGE_FORMATS, MAX_AUTOMATIC_BASE64, MAX_BYTES, MAX_IMAGES, ManualTestSnapshots
 from app.utils.auth_dependency import get_current_user
 from app.utils.feature_flags import feature_required
 from app.utils.project_authorization import require_project_admin, require_project_member
@@ -32,10 +32,16 @@ CheckId = Annotated[str, Field(pattern=r"^(step|assertion):[0-9]{1,3}$")]
 State = Literal["passed", "failed", "blocked", "needs_review", "not_run"]
 
 
+class WorkerSnapshot(Contract):
+    step: str = Field(pattern=r"^step:[0-9]{1,2}$")
+    png: str = Field(min_length=1, max_length=MAX_AUTOMATIC_BASE64)
+
+
 class GithubBrowserReport(Contract):
     checks: dict[CheckId, State] = Field(max_length=100)
     step_reasons: dict[CheckId, Annotated[str, Field(max_length=50)]] = Field(max_length=50)
     cleanup: bool
+    snapshot: WorkerSnapshot | None = None
 
 
 class BrowserSession(Contract):
@@ -279,6 +285,12 @@ async def start_automated_execution(project_id: str, execution_id: RunId, payloa
 async def cancel_automated_execution(project_id: str, execution_id: RunId, user=Depends(get_current_user)):
     await require_project_admin(project_id, user)
     return await AutomatedExecutions(db).control(project_id, execution_id, actor_id(user), cancel=True)
+
+
+@router.post("/executions/{execution_id}/close-browser", status_code=204)
+async def close_local_browser(project_id: str, execution_id: RunId, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    await AutomatedExecutions(db).close_local_browser(project_id, execution_id)
 
 
 @router.patch("/executions/{execution_id}/mode")

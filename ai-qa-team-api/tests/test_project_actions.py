@@ -48,3 +48,13 @@ class PortableActionsTest(unittest.TestCase):
         self.assertEqual(self.compile('Click "Continue"', '"Review" heading is visible'), (plan, issues))
         _, issues = self.compile('Activate "Save"', 'Text "Saved" is visible', library=None)
         self.assertEqual(len(issues), 2)
+
+    def test_approved_version_data_mapping_can_be_used_for_entry_and_checks(self):
+        case = {"public_data": {"Sample name": "Taylor"}, "procedure": [{
+            "instruction": 'Enter data "Sample name" in "Name"',
+            "expected": 'Field "Name" has data "Sample name"',
+        }]}
+        plan, issues = compile_case(case, "https://qa.example.com", "qa.example.com", None, action_library=VERSION)
+        self.assertEqual(issues, [])
+        self.assertEqual(plan["steps"][0]["action"]["value"], "Taylor")
+        self.assertEqual(plan["steps"][0]["check"]["value"], "Taylor")

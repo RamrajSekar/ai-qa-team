@@ -48,6 +48,7 @@ function EnvironmentEditor({ onClose, mode, projectId, env, onSaved }: ModalProp
     default_browser: initial?.default_browser || "chromium",
     browserstack_connection: initial?.browserstack_connection || "managed",
     default_headed: initial?.default_headed || false,
+    keep_browser_open_after_run: initial?.keep_browser_open_after_run || false,
     capture_failure_snapshot: initial?.capture_failure_snapshot || false,
     default_timeout_ms: initial?.default_timeout_ms || 10000,
     revision: initial?.revision,
@@ -257,9 +258,10 @@ function TabExecution({ form, updateField }: TabProps) {
             <input
               type="checkbox"
               checked={form.default_headed}
-              onChange={(e) =>
-                updateField("default_headed", e.target.checked)
-              }
+              onChange={event => {
+                updateField("default_headed", event.target.checked);
+                if (!event.target.checked) updateField("keep_browser_open_after_run", false);
+              }}
             />
           </label>
         </div>
@@ -276,12 +278,20 @@ function TabExecution({ form, updateField }: TabProps) {
           />
         </div>
       </div>
+      {form.default_headed && <div>
+        <label className="flex items-center gap-2 text-sm font-medium">
+          <input type="checkbox" checked={form.keep_browser_open_after_run}
+            onChange={event => updateField("keep_browser_open_after_run", event.target.checked)} />
+          Keep browser open after run
+        </label>
+        <p className="workspace-metadata">Headed Local Chrome only. Closes automatically after 60 seconds.</p>
+      </div>}
       <label className="flex items-center gap-2 text-sm font-medium">
         <input type="checkbox" checked={form.capture_failure_snapshot}
           onChange={event => updateField("capture_failure_snapshot", event.target.checked)} />
         Capture snapshot on failed steps
       </label>
-      <p className="workspace-metadata">Local Chrome can capture the OrangeHRM Dashboard heading. You can upload reviewed login or timeout evidence manually.</p>
+      <p className="workspace-metadata">Automatic capture applies to supported failures. You can also upload snapshots manually.</p>
     </motion.div>
   );
 }

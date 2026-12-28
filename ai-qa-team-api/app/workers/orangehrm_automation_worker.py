@@ -84,13 +84,12 @@ class OrangeHRMWorker:
 
     @staticmethod
     async def execute(payload, checkpoint, session_event, *, runner=RUNNER, check_keys=CHECKS, sign_in_details=None,
-                      failure_evidence=None):
+                      failure_evidence=None, browser_opened=None):
         launch = "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2], run_name='__main__')"
         env = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
         }}
-        capture = (failure_evidence is not None and payload["browser"] == "local"
-                   and payload.get("capture_failure_snapshot") is True and payload.get("url") == LOGIN_URL)
+        capture = failure_evidence is not None and payload.get("capture_failure_snapshot") is True
         process = await asyncio.create_subprocess_exec(settings.visual_runner_python, "-I", "-c", launch,
             str(runner.parent), str(runner), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192 + MAX_AUTOMATIC_BASE64 if capture else 8192)
@@ -101,12 +100,17 @@ class OrangeHRMWorker:
             process.stdin.write((json.dumps(payload) + "\n").encode())
             payload.clear()
             await process.stdin.drain()
-            process.stdin.close()
+            if browser_opened is None:
+                process.stdin.close()
             session_seen = False
+            hold_seen = False
             pending = asyncio.create_task(process.stdout.readline())
             try:
                 while True:
-                    await checkpoint()
+                    close_requested = await checkpoint()
+                    if hold_seen and close_requested and not process.stdin.is_closing():
+                        # Closing the private pipe wakes the runner's bounded hold.
+                        process.stdin.close()
                     done, _ = await asyncio.wait({pending}, timeout=0.25)
                     if not done:
                         continue
@@ -114,6 +118,11 @@ class OrangeHRMWorker:
                     if event.get("event") == "session" and not session_seen and SESSION.fullmatch(event.get("id", "")):
                         session_seen = True
                         await session_event(event["id"])
+                        pending = asyncio.create_task(process.stdout.readline())
+                        continue
+                    if event.get("event") == "browser_open" and browser_opened is not None and not hold_seen:
+                        hold_seen = True
+                        await browser_opened()
                         pending = asyncio.create_task(process.stdout.readline())
                         continue
                     checks = event.get("checks")
@@ -138,6 +147,8 @@ class OrangeHRMWorker:
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
         finally:
+            if not process.stdin.is_closing():
+                process.stdin.close()
             if process.returncode is None:
                 process.kill()
                 await process.wait()

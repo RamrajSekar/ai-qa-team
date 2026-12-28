@@ -1,6 +1,7 @@
 """Direct WebDriver execution for the project-browser-v1 approved action contract."""
 import io
 import json
+import os
 import re
 import ssl
 from pathlib import Path
@@ -8,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import threading
 from time import monotonic
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -25,6 +26,14 @@ CONTEXT = None
 SIGN_IN_CHECK_SECONDS = 15
 SNAPSHOT_START_LIMIT_SECONDS = 40
 MAX_SNAPSHOT_BASE64 = 32_768
+SNAPSHOT_HEADING = "h1,h2,h3,h4,h5,h6,[role='heading']"
+AUTH_SCREEN = re.compile(r"\b(?:log[ -]?in|sign[ -]?in|auth(?:entication|orize)?|sso|oauth2?|password|mfa|otp)\b", re.I)
+SENSITIVE_CONTROLS = (
+    "input[type='password'],input[autocomplete*='username' i],input[autocomplete*='password' i],"
+    "input[autocomplete*='one-time-code' i],input[autocomplete*='cc-' i],"
+    "input[name*='username' i],input[name*='password' i],input[name*='otp' i],input[name*='secret' i],"
+    "form[action*='login' i],form[action*='signin' i]"
+)
 ACTION_LIBRARY = "project-actions-v2"
 CLICKABLE = "button,a,input[type='button'],input[type='submit'],input[type='radio'],[role='button'],[role='link'],[role='tab']"
 EDITABLE = "textarea,input:not([type]),input[type='text'],input[type='search'],input[type='email'],input[type='tel'],input[type='url'],input[type='number']"
@@ -383,32 +392,80 @@ def execute(browser, payload, outcomes, step_reasons=None):
         CONTEXT = None
 
 
-def failure_snapshot(browser, payload, outcomes):
-    if payload.get("capture_failure_snapshot") is not True or payload["browser"] != "local" or payload["url"] != LOGIN:
+def failure_snapshot(browser, payload, outcomes, step_reasons=None):
+    if payload.get("capture_failure_snapshot") is not True or step_reasons:
         return None
     failure = next((key for key, result in outcomes.items() if key.startswith("step:") and result == "failed"), None)
-    if not failure or payload["plan"]["steps"][int(failure.split(":")[1])]["action"]["kind"] == "sign_in":
+    if not failure:
+        return None
+    index = int(failure.split(":")[1])
+    steps = payload["plan"]["steps"]
+    if steps[index]["action"]["kind"] == "sign_in":
         return None
     try:
-        if browser.command("GET", "url") != DASHBOARD:
+        current = browser.command("GET", "url")
+        location = urlsplit(current)
+        case = BrowserCase(browser, payload, outcomes, {})
+        if (not case.same_origin(current) or AUTH_SCREEN.search(unquote(location.path))
+                or AUTH_SCREEN.search(browser.command("GET", "title"))):
             return None
-        credential_fields = browser.command("POST", "elements", {
-            "using": "css selector",
-            "value": "input[type='password'],input[autocomplete='username'],input[name='username']",
-        })
-        if credential_fields != []:
+        sensitive = {"using": "css selector", "value": SENSITIVE_CONTROLS}
+        if browser.command("POST", "elements", sensitive) != []:
             return None
-        heading = element(browser, ".oxd-topbar-header-breadcrumb h6")
-        if not heading or browser.command("GET", heading + "/text").strip() != "Dashboard":
+        approved_headings = [steps[i]["check"]["value"] for i in range(index - 1, -1, -1)
+                             if outcomes.get(f"step:{i}") == "passed" and steps[i]["check"]["kind"] == "heading"]
+        # Preserve the previously qualified Dashboard crop for existing cases.
+        if current == DASHBOARD and payload["url"] == LOGIN:
+            approved_headings.append("Dashboard")
+        labels = list(dict.fromkeys(approved_headings))[:3]
+        for label in labels:
+            secrets = payload.get("credentials", {}).values()
+            if not label or len(label) > 80 or AUTH_SCREEN.search(label) or any(secret and secret in label for secret in secrets):
+                continue
+            heading = case.named(SNAPSHOT_HEADING, label)
+            if heading:
+                break
+        else:
             return None
-        # Keep only the approved static heading. No full-viewport pixels leave the browser.
+        bounds = browser.command("GET", heading + "/rect")
+        if not (0 < bounds["width"] <= 400 and 0 < bounds["height"] <= 100):
+            return None
+        # Only a verified, approved heading is eligible. Never request a viewport screenshot.
         image = browser.command("GET", heading + "/screenshot")
         if (isinstance(image, str) and 0 < len(image) <= MAX_SNAPSHOT_BASE64
-                and browser.command("GET", "url") == DASHBOARD):
+                and browser.command("GET", "url") == current
+                and browser.command("GET", heading + "/text").strip() == label
+                and browser.command("POST", "elements", sensitive) == []):
             return {"step": failure, "png": image}
     except Exception:
         pass
     return None
+
+
+def hold_local_browser(browser, seconds):
+    """Give the user a bounded inspection window after automation stops."""
+    if type(seconds) is not int or not 0 < seconds <= 60:
+        return
+    try:
+        if not browser.command("GET", "window/handles"):
+            return
+        done = threading.Event()
+
+        def watch_close():
+            try:
+                os.read(sys.stdin.fileno(), 1)
+            finally:
+                done.set()
+
+        deadline = monotonic() + seconds
+        threading.Thread(target=watch_close, daemon=True).start()
+        emit({"event": "browser_open"})
+        while not done.wait(max(0, min(deadline - monotonic(), 0.5))):
+            if monotonic() >= deadline or not browser.command("GET", "window/handles"):
+                break
+    except Exception:
+        # The browser may have been closed on the desktop. Always proceed to cleanup.
+        pass
 
 
 def main():
@@ -442,6 +499,8 @@ def main():
                         try:
                             browser.open()
                             execute(browser, payload, outcomes, step_reasons)
+                            if monotonic() - started < SNAPSHOT_START_LIMIT_SECONDS:
+                                snapshot = failure_snapshot(browser, payload, outcomes, step_reasons)
                         finally:
                             browser.close()
                             cleanup = browser.cleanup_confirmed
@@ -461,7 +520,10 @@ def main():
                             emit({"event": "session", "id": browser.session})
                         execute(browser, payload, outcomes, step_reasons)
                         if monotonic() - started < SNAPSHOT_START_LIMIT_SECONDS:
-                            snapshot = failure_snapshot(browser, payload, outcomes)
+                            snapshot = failure_snapshot(browser, payload, outcomes, step_reasons)
+                        if payload.get("headed") is True and not payload.get("report_local_session"):
+                            payload.pop("credentials", None)
+                            hold_local_browser(browser, payload.get("keep_browser_open_seconds"))
                     finally:
                         browser.close()
                 finally:

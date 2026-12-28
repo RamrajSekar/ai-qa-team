@@ -4,7 +4,7 @@ import { useEffect, useId, useState } from "react";
 import { apiFetch } from "@/utils/api";
 
 type Environment = { env_id: string; name: string; roles: string[]; browsers: string[]; default_headed?: boolean;
-  browserstack_connection?: "managed" | "own"; device_online?: boolean };
+  keep_browser_open_after_run?: boolean; browserstack_connection?: "managed" | "own"; device_online?: boolean };
 export type EnvironmentSelection = { environment_id: string; browser: string; credential_role: string | null };
 export const emptyEnvironmentSelection: EnvironmentSelection = { environment_id: "", browser: "", credential_role: null };
 
@@ -52,6 +52,7 @@ export default function ExecutionEnvironmentFields({ projectId, value, onChange,
     </select></label>
     {showBrowserHelp && <div id={browserHelp} className="workspace-metadata">
       {value.browser === "local" && <p>{environment.default_headed ? "Chrome opens on the worker’s desktop." : "Chrome runs headless."}</p>}
+      {value.browser === "local" && environment.keep_browser_open_after_run && <p>Chrome stays open for up to 60 seconds after the run.</p>}
       {value.browser === "device" && <p>{environment.default_headed ? "Chrome opens on the paired device." : "Chrome runs headless on the paired device."}</p>}
       {browserStackUnavailable && <p>Check the BrowserStack connection under Environment Setup → Execution.</p>}
     </div>}

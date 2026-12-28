@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+MAX_AUTOMATIC_BASE64 = 32_768
 
 def project_endpoint(api, project):
     api = api.rstrip("/")
@@ -62,11 +63,13 @@ class Worker:
             return {"checks": {}, "step_reasons": {}, "cleanup": True}
         active.raise_for_status()
         self.configure_browser(payload)
+        capture = payload.get("capture_failure_snapshot") is True
         env = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
         }}
         browser = await asyncio.create_subprocess_exec(sys.executable, "-E", "-s", str(Path(__file__).with_name("project_browser.py")),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192)
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env,
+            limit=8192 + MAX_AUTOMATIC_BASE64 if capture else 8192)
         pending = None
         try:
             browser.stdin.write((json.dumps(payload) + "\n").encode())
@@ -86,7 +89,14 @@ class Worker:
                     continue
                 if event["event"] != "result" or await browser.wait():
                     raise RuntimeError("Browser output was not confirmed")
-                return {key: event[key] for key in ("checks", "step_reasons", "cleanup")}
+                result = {key: event[key] for key in ("checks", "step_reasons", "cleanup")}
+                snapshot = event.get("snapshot")
+                if (capture and isinstance(snapshot, dict) and isinstance(snapshot.get("step"), str)
+                        and re.fullmatch(r"step:[0-9]{1,2}", snapshot["step"])):
+                    png = snapshot.get("png")
+                    if isinstance(png, str) and 0 < len(png) <= MAX_AUTOMATIC_BASE64:
+                        result["snapshot"] = {"step": snapshot["step"], "png": png}
+                return result
         finally:
             if pending is not None:
                 pending.cancel()

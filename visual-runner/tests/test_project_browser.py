@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browserstack_tunnel import BrowserStackTunnel
-from project_browser import ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, main
+from project_browser import ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, hold_local_browser, main
 
 
 class ControlledBrowser:
@@ -31,6 +31,22 @@ class ControlledBrowser:
 
 
 class ProjectBrowserTests(unittest.TestCase):
+    def test_headed_inspection_stops_on_close_request_timeout_or_desktop_close(self):
+        for name, times, windows, stop_requested in (
+            ("close request", [0, 0.1], [["window"]], True),
+            ("timeout", [0, 0.1, 1.1], [["window"]], False),
+            ("desktop close", [0, 0.1, 0.2], [["window"], []], False),
+        ):
+            with (self.subTest(name=name), patch("project_browser.monotonic", side_effect=times),
+                  patch("project_browser.threading.Thread"),
+                  patch("project_browser.threading.Event") as event, patch("project_browser.emit") as emit,
+                  patch.object(ControlledBrowser, "command", side_effect=windows) as command):
+                event.return_value.wait.return_value = stop_requested
+                hold_local_browser(ControlledBrowser("QA"), 1)
+                emit.assert_called_once_with({"event": "browser_open"})
+                self.assertEqual(command.call_count, len(windows))
+                self.assertTrue(all(call.args == ("GET", "window/handles") for call in command.call_args_list))
+
     def test_portable_action_stops_at_ambiguous_targets_and_sensitive_fields(self):
         browser = ControlledBrowser("QA")
         browser.location = "https://qa.example.com"
@@ -93,21 +109,28 @@ class ProjectBrowserTests(unittest.TestCase):
             route.target_connected = True
             self.assertIsNone(browser.command("POST", "url", {"url": "https://example.test/"}))
 
-    def test_failure_snapshot_only_captures_the_known_static_dashboard_heading(self):
-        browser = ControlledBrowser("Dashboard")
-        payload = {"browser": "local", "url": LOGIN, "capture_failure_snapshot": True,
-                   "plan": {"steps": [{"action": {"kind": "open"}}]}}
-        with (patch.object(browser, "command", side_effect=[DASHBOARD, [], "Dashboard", "image", DASHBOARD]) as command,
-              patch("project_browser.element", return_value="element/heading")):
-            self.assertEqual(failure_snapshot(browser, payload, {"step:0": "failed"}),
-                             {"step": "step:0", "png": "image"})
-            command.assert_any_call("GET", "element/heading/screenshot")
-            self.assertNotIn(("GET", "screenshot"), [call.args for call in command.call_args_list])
+    def test_failure_snapshot_captures_only_an_approved_heading_on_both_browsers(self):
+        location = "https://qa.example.com/orders"
+        for mode in ("local", "browserstack"):
+            with self.subTest(mode=mode):
+                browser = ControlledBrowser("Orders")
+                payload = {"browser": mode, "url": location, "host": "qa.example.com", "capture_failure_snapshot": True,
+                           "plan": {"steps": [
+                               {"action": {"kind": "open"}, "check": {"kind": "heading", "value": "Orders"}},
+                               {"action": {"kind": "click"}},
+                           ]}}
+                replies = [location, "Orders", [], {"width": 90, "height": 30}, "image", location, "Orders", []]
+                with (patch.object(browser, "command", side_effect=replies) as command,
+                      patch.object(BrowserCase, "named", return_value="element/heading")):
+                    self.assertEqual(failure_snapshot(browser, payload, {"step:0": "passed", "step:1": "failed"}),
+                                     {"step": "step:1", "png": "image"})
+                    command.assert_any_call("GET", "element/heading/screenshot")
+                    self.assertNotIn(("GET", "screenshot"), [call.args for call in command.call_args_list])
 
     def test_failure_snapshot_skips_disabled_capture_sign_in_timeouts_and_login_screens(self):
         browser = ControlledBrowser("Login")
         browser.location = LOGIN
-        payload = {"browser": "local", "url": LOGIN, "capture_failure_snapshot": True,
+        payload = {"browser": "browserstack", "url": LOGIN, "host": "opensource-demo.orangehrmlive.com", "capture_failure_snapshot": True,
                    "plan": {"steps": [{"action": {"kind": "sign_in"}}]}}
         self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "needs_review"}))
         self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
@@ -116,9 +139,12 @@ class ProjectBrowserTests(unittest.TestCase):
         self.assertEqual(browser.commands, [])
         self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
         self.assertEqual(browser.commands, [("GET", "url")])
-        with patch.object(browser, "command", side_effect=[DASHBOARD, [{"credential-field": True}]]) as command:
+        with patch.object(browser, "command", side_effect=[DASHBOARD, "Dashboard", [{"credential-field": True}]]) as command:
             self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}))
-            self.assertEqual(command.call_count, 2)
+            self.assertEqual(command.call_count, 3)
+        with patch.object(browser, "command") as command:
+            self.assertIsNone(failure_snapshot(browser, payload, {"step:0": "failed"}, {"step:0": "dashboard_timeout"}))
+            command.assert_not_called()
 
     def test_local_browser_uses_pinned_visibility_and_defaults_to_headless(self):
         for visibility, expected in (({"headed": True}, True), ({}, False)):
