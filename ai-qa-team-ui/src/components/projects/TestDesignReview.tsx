@@ -23,15 +23,41 @@ const clean = (values: string[]) => values.map(item => item.trim()).filter(Boole
 
 type ReviewProps = { testcase: CatalogCase; projectId: string; canApprove: boolean; executionReview?: boolean; onApproved?: () => void };
 
-export default function TestDesignReview({ testcase, projectId, canApprove, executionReview, onApproved }: ReviewProps) {
-  const [open, setOpen] = useState(Boolean(executionReview || testcase.archived_at));
-  return <details className="border rounded p-3" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer font-medium">{testcase.archived_at ? "Saved test designs" : "Review & approve test case"}</summary>
-    {open && <ReviewForm testcase={testcase} projectId={projectId} canApprove={canApprove} executionReview={executionReview} onApproved={onApproved} />}
-  </details>;
+export function TestCasePreview({ testcase, version }: { testcase: CatalogCase; version?: Version }) {
+  const saved = version?.case;
+  const purpose = saved?.purpose || testcase.description || testcase.purpose;
+  const procedure = saved?.procedure || testcase.steps.map(step => ({
+    instruction: step.description || step.action,
+    expected: step.expected,
+  }));
+  const generationCheck = saved ? undefined : testcase.automation_generation_check;
+  return <>
+    {purpose && <p>{purpose}</p>}
+    {generationCheck && <details open={generationCheck.status === "needs_manual"}>
+      <summary>Generated draft automation check</summary>
+      {generationCheck.wording_fixes > 0 && <p>Standardized {generationCheck.wording_fixes} {generationCheck.wording_fixes === 1 ? "action or check" : "actions or checks"}.</p>}
+      {generationCheck.issues.length > 0
+        ? <><p>Review these items for manual testing.</p>
+          <ul className="list-disc pl-5">{generationCheck.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></>
+        : <p>The draft wording matched the available actions and checks. Check readiness against your saved environment before running.</p>}
+    </details>}
+    <details open>
+      <summary>{version?.status === "approved" ? "Approved steps and expected results" : version ? "Saved draft steps and expected results" : "Steps and expected results"}</summary>
+      <ol className="list-decimal pl-6 space-y-2">{procedure.map((step, index) => <li key={index}><p>{step.instruction}</p><p>Expected result — {step.expected || "No explicit expected result recorded"}</p></li>)}</ol>
+    </details>
+    {(testcase.knowledge_version_id || testcase.requirements_context_id) && <details>
+      <summary>Test context</summary>
+      {!saved && <p>Release: {testcase.target_release || "Current"}</p>}
+      <p>Purpose: {purpose}</p>
+      <p>Role: {(saved ? saved.role : testcase.role) || "Not specified"}</p>
+      <p>Preconditions: {(saved ? saved.preconditions : testcase.preconditions)?.join("; ")}</p>
+      <p>Assertions: {(saved ? saved.assertions : testcase.assertions)?.join("; ")}</p>
+    </details>}
+  </>;
 }
 
-function ReviewForm({ testcase, projectId, canApprove, executionReview, onApproved }: ReviewProps) {
+export default function TestDesignReview({ testcase, projectId, canApprove, executionReview, onApproved }: ReviewProps) {
+  const [open, setOpen] = useState(Boolean(executionReview || testcase.archived_at));
   const base = `/projects/${encodeURIComponent(projectId)}/test-design/cases/${encodeURIComponent(testcase.testcase_id)}`;
   const [state, setState] = useState<ReviewState | null>(null);
   const [design, setDesign] = useState<Design>({ title: testcase.title, purpose: testcase.purpose || testcase.description || testcase.title,
@@ -62,13 +88,13 @@ function ReviewForm({ testcase, projectId, canApprove, executionReview, onApprov
       const current: ReviewState = response.data;
       setState(current);
       setParent(current.active_version_id);
-      if (!seeded.current && executionReview) {
+      if (!seeded.current) {
         const approved = current.versions.find(item => item.version_id === current.active_version_id);
         if (approved) setDesign(approved.case);
         seeded.current = true;
       }
     }
-  }, [base, executionReview]);
+  }, [base]);
   useEffect(() => {
     const controller = new AbortController();
     queueMicrotask(() => {
@@ -145,7 +171,12 @@ function ReviewForm({ testcase, projectId, canApprove, executionReview, onApprov
     setMessage(version.stale ? "Historical approved version exported; its source context requires review." : "Approved test case exported for manual use.");
   }
 
-  return <div className="space-y-4 mt-3 test-design-review">
+  return <>
+    {state ? <TestCasePreview testcase={testcase} version={activeVersion || candidate} />
+      : error && !open ? <p role="alert">{error}</p> : <p>Loading saved test design…</p>}
+    <details className="border rounded p-3" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-medium">{archived ? "Saved test designs" : "Review & approve test case"}</summary>
+      {open && <div className="space-y-4 mt-3 test-design-review">
     {!archived && <div className="design-guide"><strong>1. Edit test steps → 2. Save draft → 3. Review &amp; approve</strong><p>Approval applies to an exact saved version. It does not start a test execution.</p></div>}
     {state && <p role="status">{archived ? "Archived test case" : state.review_required ? "Test case needs review" : "An approved version is available"}</p>}
     {activeVersion?.approved_by && <p className="workspace-metadata">Approved by {activeVersion.approved_by_display_name || activeVersion.approved_by}{activeVersion.approved_by_project_role ? ` (${activeVersion.approved_by_project_role})` : ""}{activeVersion.approved_at ? ` · ${new Date(activeVersion.approved_at).toLocaleString()}` : ""}</p>}
@@ -225,5 +256,7 @@ function ReviewForm({ testcase, projectId, canApprove, executionReview, onApprov
       {!archived && version.status === "draft" && <button className="workspace-button" disabled={busy} onClick={() => copy(version, true)} aria-label="Review this saved draft">Review</button>}
       {version.status === "approved" && <><button className="workspace-button" disabled={busy} onClick={() => void action(() => download(version, "text"))}>Export approved text</button><button className="workspace-button" disabled={busy} onClick={() => void action(() => download(version, "json"))}>Export approved JSON</button></>}
     </details>)}</details>}
-  </div>;
+      </div>}
+    </details>
+  </>;
 }
