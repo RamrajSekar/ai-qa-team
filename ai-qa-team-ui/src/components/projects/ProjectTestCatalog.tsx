@@ -19,6 +19,7 @@ import { IconAction } from "@/components/ui/icon-action";
 import TestDesignReview from "./TestDesignReview";
 
 export interface CatalogCase {
+  archived_at?: string | null;
   updated_at?: string;
   created_by?: string;
   created_at?: string;
@@ -113,6 +114,9 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
   const [editingCase, setEditingCase] = useState<CatalogCase | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [archiveCase, setArchiveCase] = useState<CatalogCase | null>(null);
+  const [archived, setArchived] = useState(false);
+  const [executionReview, setExecutionReview] = useState(false);
   const [actionError, setActionError] = useState("");
   const [approvalMessage, setApprovalMessage] = useState("");
   const [selected, setSelected] = useState<Scenario | null>(null);
@@ -125,6 +129,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
   const [summaries, setSummaries] = useState<Record<string, ResultSummary> | null>(null);
   const [summaryError, setSummaryError] = useState("");
   const manualEnabled = kind === "testcases" && enabled("manual_test_results");
+  const canSelectCases = manualEnabled && !archived;
   const automationEnabled = enabled("automation_execution_ui");
   const loadSummaries = useCallback(async (rows: CatalogCase[], signal?: AbortSignal) => {
     if (!manualEnabled || !rows.length) return;
@@ -145,7 +150,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
     setError("");
     setSummaries(null);
     try {
-      const response = await apiFetch(`/${kind}/project-list?project_id=${encodeURIComponent(projectId)}&skip=${page * 50}&limit=50`, { signal });
+      const response = await apiFetch(`/${kind}/project-list?project_id=${encodeURIComponent(projectId)}&skip=${page * 50}&limit=50${archived ? "&archived=true" : ""}`, { signal });
       if (!response.ok || !Array.isArray(response.data)) {
         throw new Error(`Could not load ${kind === "scenarios" ? "scenarios" : "test cases"} (HTTP ${response.status}).`);
       }
@@ -159,7 +164,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [kind, page, projectId, loadSummaries]);
+  }, [archived, kind, page, projectId, loadSummaries]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -172,7 +177,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
     if(loading)return;
     const params = new URL(window.location.href).searchParams;
     const edit = kind === "testcases" ? params.get("edit") : null;
-    if (edit && !user) return;
+    if (edit && !user?.email) return;
     const identity = edit || params.get("review");
     if(!identity||!/^[-A-Za-z0-9_]{1,80}$/.test(identity))return;
     const key=`${projectId}:${kind}:${identity}:${edit ? "edit" : "review"}`;
@@ -186,8 +191,11 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
         if (!controller.signal.aborted) {
           openedReview.current = key;
           if (kind === "scenarios") setSelected(response.data);
-          else if (edit && response.data.created_by === user?.email) setEditingCase(response.data);
-          else setReviewCase(response.data);
+          else if (edit && !response.data.archived_at && response.data.created_by === user?.email) setEditingCase(response.data);
+          else {
+            setExecutionReview(params.get("automation") === "1");
+            setReviewCase(response.data);
+          }
         }
       }catch{if(!controller.signal.aborted)setActionError("Review item is unavailable in this project.");}
     })();
@@ -204,6 +212,22 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       await load();
     } catch (failure) {
       setActionError(failure instanceof Error ? failure.message : "Could not delete record.");
+    } finally { setDeleting(false); }
+  }
+
+  async function archiveRecord(testcase: CatalogCase) {
+    setDeleting(true);
+    setActionError("");
+    try {
+      const response = await apiFetch(`/testcases/${encodeURIComponent(testcase.testcase_id)}/archive?project_id=${encodeURIComponent(projectId)}`, { method: "POST" });
+      if (!response.ok) throw new Error(typeof response.data?.detail === "string" ? response.data.detail : "Could not archive this test case.");
+      setSelectedCases(rows => rows.filter(row => row.testcase_id !== testcase.testcase_id));
+      setArchiveCase(null);
+      setApprovalMessage(`${testcase.testcase_id} archived.`);
+      if (page > 0 && cases.length === 1) setPage(page - 1);
+      else await load();
+    } catch (failure) {
+      setActionError(failure instanceof Error ? failure.message : "Could not archive this test case.");
     } finally { setDeleting(false); }
   }
 
@@ -228,11 +252,15 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       <CatalogCreation key={projectId} kind={kind} projectId={projectId} onSaved={async () => { await load(); }} />
       {!loading && !error && <DesignStats items={[{ label: "On this page", value: count }, { label: kind === "scenarios" ? "Approved coverage" : "With expected results", value: kind === "scenarios" ? scenarios.filter(item => item.approved).length : cases.filter(item => item.assertions?.length || item.steps?.some(step => step.expected?.trim())).length }, { label: "Matching records", value: visibleCount }]} />}
       <DesignToolbar query={query} onQuery={setQuery} placeholder={`Search ${title.toLowerCase()} on this page`}>
+        {kind === "testcases" && <label>Catalog<select value={archived ? "archived" : "active"}
+          onChange={event => { setArchived(event.target.value === "archived"); setPage(0); setQuery(""); setStatusFilter("all"); setSelectedCases([]); }}>
+          <option value="active">Active test cases</option><option value="archived">Archived test cases</option>
+        </select></label>}
         <label>Status<select aria-label="Status" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="all">All statuses</option>
           {kind === "scenarios" ? <><option value="approved">Approved</option><option value="pending">In Review</option></> : caseStatuses.map(status => <option key={status} value={status}>{designStatusLabel(status)}</option>)}
         </select></label>
       </DesignToolbar>
-      {manualEnabled && <div className="design-selection-bar"><span>{selectedCases.length}/10 approved cases selected</span><button className="workspace-button workspace-primary" disabled={!selectedCases.length} onClick={() => setCreatingExecution(true)}>Create Test Execution</button><Link className="design-back-link" href={`${projectPath}/test-execution`}>{enabled("project_automation") ? "View test executions" : "View manual executions"}</Link></div>}
+      {manualEnabled && !archived && <div className="design-selection-bar"><span>{selectedCases.length}/10 approved cases selected</span><button className="workspace-button workspace-primary" disabled={!selectedCases.length} onClick={() => setCreatingExecution(true)}>Create Test Execution</button><Link className="design-back-link" href={`${projectPath}/test-execution`}>{enabled("project_automation") ? "View test executions" : "View manual executions"}</Link></div>}
       {summaryError && <div role="alert"><p>{summaryError}</p><button className="workspace-button" onClick={() => void loadSummaries(cases)}>Refresh result summaries</button></div>}
       {approvalMessage && <p role="status">{approvalMessage}</p>}
       {actionError && !deleteId && <p role="alert">{actionError}</p>}
@@ -241,7 +269,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       ) : <>
         {visibleCount === 0 && <DesignState title={count ? "No matching records" : `No ${title.toLowerCase()} on this page`}><p>{count ? "Adjust your search or status filter." : "Add a record or generate from a source above. Scenarios describe coverage; test cases define steps and explicit expected results."}</p></DesignState>}
         {visibleCount > 0 && <div className="workspace-table-scroll design-table" role="region" aria-label={`${title} table; scroll for all columns`} tabIndex={0}>
-          <table><thead><tr>{manualEnabled && <th>Select</th>}<th>{kind === "scenarios" ? "Scenario" : "Test case"}</th><th>Source</th><th>{kind === "scenarios" ? "Status" : "Design status"}</th>
+          <table><thead><tr>{canSelectCases && <th>Select</th>}<th>{kind === "scenarios" ? "Scenario" : "Test case"}</th><th>Source</th><th>{kind === "scenarios" ? "Status" : "Design status"}</th>
             <th scope="col">History</th><th>Actions</th></tr></thead>
           <tbody>{kind === "scenarios" ? visibleScenarios.map(scenario => <tr key={scenario.scenario_id}>
             <td><span className="design-record-id">{scenario.scenario_id}</span><button className="design-title-link" onClick={() => setSelected(scenario)}>{scenario.title}</button><p className="design-excerpt">{scenario.purpose || scenario.description || "Coverage intent"}</p></td>
@@ -255,7 +283,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
             const result = summaries?.[testcase.testcase_id];
             const manualExecutionId = result?.manual?.execution_id;
             return <tr key={testcase.testcase_id}>
-            {manualEnabled && <td><input type="checkbox" aria-label={`Select ${testcase.testcase_id}`} checked={selectedCases.some(item => item.testcase_id === testcase.testcase_id)} disabled={!summaries?.[testcase.testcase_id]?.approved_version_id || (selectedCases.length >= 10 && !selectedCases.some(item => item.testcase_id === testcase.testcase_id))} onChange={event => { const version = summaries?.[testcase.testcase_id]?.approved_version_id; if (version) setSelectedCases(rows => event.target.checked ? [...rows, { testcase_id: testcase.testcase_id, version_id: version, title: testcase.title }] : rows.filter(item => item.testcase_id !== testcase.testcase_id)); }} /></td>}
+            {canSelectCases && <td><input type="checkbox" aria-label={`Select ${testcase.testcase_id}`} checked={selectedCases.some(item => item.testcase_id === testcase.testcase_id)} disabled={!!testcase.archived_at || !summaries?.[testcase.testcase_id]?.approved_version_id || (selectedCases.length >= 10 && !selectedCases.some(item => item.testcase_id === testcase.testcase_id))} onChange={event => { const version = summaries?.[testcase.testcase_id]?.approved_version_id; if (version) setSelectedCases(rows => event.target.checked ? [...rows, { testcase_id: testcase.testcase_id, version_id: version, title: testcase.title }] : rows.filter(item => item.testcase_id !== testcase.testcase_id)); }} /></td>}
             <td><span className="design-record-id">{testcase.testcase_id} · {testcase.complexity || "Unspecified complexity"}</span><button className="design-title-link" onClick={() => setReviewCase(testcase)}>{testcase.title}</button>{testcase.description && <p className="design-excerpt">{testcase.description}</p>}</td>
             <td><Link className="design-back-link design-source-link" href={`${projectPath}/scenarios?review=${encodeURIComponent(testcase.scenario_id)}`}>{testcase.scenario_id}</Link></td>
             <td><DesignBadge>{designStatusLabel(designStatus(testcase))}</DesignBadge></td>
@@ -271,7 +299,9 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
               </CatalogHistory>
             </td>
             <td><div className="design-row-actions"><IconAction action="review" label="Review test case" onClick={() => setReviewCase(testcase)} />
-              {testcase.created_by === user?.email && <><IconAction action="edit" label="Edit test case" onClick={() => setEditingCase(testcase)} /><IconAction action="delete" label="Delete test case" disabled={deleting} onClick={() => { setActionError(""); setDeleteId(testcase.testcase_id); }} /></>}
+              {!archived && !testcase.archived_at && (canApprove || testcase.created_by === user?.email) &&
+                <IconAction action="archive" label="Archive test case" disabled={deleting} onClick={() => { setActionError(""); setArchiveCase(testcase); }} />}
+              {!archived && !testcase.archived_at && testcase.created_by === user?.email && <><IconAction action="edit" label="Edit test case" onClick={() => setEditingCase(testcase)} /><IconAction action="delete" label="Delete test case" disabled={deleting} onClick={() => { setActionError(""); setDeleteId(testcase.testcase_id); }} /></>}
             </div></td>
           </tr>;
           })}</tbody></table>
@@ -285,7 +315,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       {creatingExecution && <CreateManualExecution projectId={projectId} cases={selectedCases}
         automationEnabled={canApprove && enabled("project_automation")} onClose={() => setCreatingExecution(false)} />}
       {reviewCase && <WorkspaceDialog open visibleHeader title={`Review test case: ${reviewCase.title}`} heading={reviewCase.title}
-        description={`${reviewCase.testcase_id} · Test design`} onClose={() => { setReviewCase(null); void loadSummaries(cases); }} className="workspace-dialog-wide">
+        description={`${reviewCase.testcase_id} · ${reviewCase.archived_at ? "Archived" : "Test design"}`} onClose={() => { setReviewCase(null); setExecutionReview(false); void loadSummaries(cases); }} className="workspace-dialog-wide">
         <div className="design-page">{(reviewCase.description || reviewCase.purpose) && <p>{reviewCase.description || reviewCase.purpose}</p>}
           <details open><summary>Steps and expected results</summary><ol className="list-decimal pl-6 space-y-2">{reviewCase.steps.map((step, i) => <li key={i}><p>{step.description || step.action}</p><p>Expected result — {step.expected || "No explicit expected result recorded"}</p></li>)}</ol></details>
           {(reviewCase.knowledge_version_id || reviewCase.requirements_context_id) && <details>
@@ -296,14 +326,21 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
             <p>Preconditions: {reviewCase.preconditions?.join("; ")}</p>
             <p>Assertions: {reviewCase.assertions?.join("; ")}</p>
           </details>}
-          {(manualEnabled || enabled("product_knowledge", "story_analysis")) && <TestDesignReview key={`${reviewCase.testcase_id}:${reviewCase.updated_at || ""}`} testcase={reviewCase} projectId={projectId} canApprove={canApprove} onApproved={() => {
+          {(manualEnabled || enabled("product_knowledge", "story_analysis")) && <TestDesignReview key={`${reviewCase.testcase_id}:${reviewCase.updated_at || ""}`} testcase={reviewCase} projectId={projectId} canApprove={canApprove} executionReview={executionReview} onApproved={() => {
             setReviewCase(null);
+            setExecutionReview(false);
             setApprovalMessage("Test case approved.");
             setCases(rows => rows.map(row => row.testcase_id === reviewCase.testcase_id ? { ...row, status: "approved" } : row));
             void load();
           }} />}
         </div>
       </WorkspaceDialog>}
+      {archiveCase && <WorkspaceDialog open visibleHeader title={`Archive ${archiveCase.testcase_id}?`}
+        description="This removes the case from the active catalog and new execution selection. Saved approvals and execution history remain available."
+        onClose={() => setArchiveCase(null)} busy={deleting} actions={<>
+          <button type="button" className="workspace-button" disabled={deleting} onClick={() => setArchiveCase(null)}>Cancel</button>
+          <button type="button" className="workspace-button workspace-primary" disabled={deleting} onClick={() => void archiveRecord(archiveCase)}>{deleting ? "Archiving…" : "Archive test case"}</button>
+        </>}>{actionError && <p role="alert">{actionError}</p>}</WorkspaceDialog>}
       {deleteId && <WorkspaceDialog open title="Delete record" onClose={() => setDeleteId(null)} busy={deleting}>
         <h2 className="text-lg font-semibold">Delete {deleteId}?</h2><p>This cannot be undone. Records with dependent tests, approvals or execution history are protected.</p>
         {actionError && <p role="alert">{actionError}</p>}<div className="catalog-actions"><button className="workspace-button" disabled={deleting} onClick={() => setDeleteId(null)}>Cancel</button><button className="workspace-button design-danger" disabled={deleting} onClick={() => void removeRecord(deleteId)}>{deleting ? "Deleting…" : "Delete record"}</button></div>

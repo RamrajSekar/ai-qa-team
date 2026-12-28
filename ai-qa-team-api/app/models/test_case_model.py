@@ -54,6 +54,7 @@ class TestCase(BaseModel):
     created_at: str
     updated_by: Optional[str] = None
     updated_at: Optional[str] = None
+    archived_at: Optional[str] = None
 
 
 class TestCaseCreate(BaseModel):

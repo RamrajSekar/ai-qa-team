@@ -11,7 +11,7 @@ import httpx
 from fastapi import FastAPI, HTTPException
 import test_test_design_review as design_fixture
 from app.config import settings
-from app.routes import test_result_routes as routes
+from app.routes import test_design_routes, test_result_routes as routes, testcase_routes
 from app.services.test_results import TestResults, validate_step_results
 from app.workers.project_execution_worker import private_payload
 from app.workers.orangehrm_automation_worker import OrangeHRMWorker
@@ -24,6 +24,9 @@ class Cursor:
     def skip(self,n): self.rows=self.rows[n:]; return self
     def limit(self,n): self.rows=self.rows[:n]; return self
     async def to_list(self,n): return deepcopy(self.rows[:n])
+    async def __aiter__(self):
+        for row in deepcopy(self.rows):
+            yield row
 class Collection(design_fixture.Collection):
     @staticmethod
     def matches(doc,query):
@@ -53,6 +56,8 @@ class Collection(design_fixture.Collection):
         return SimpleNamespace(matched_count=1)
     @staticmethod
     def project(doc,projection):
+        if projection and not any(projection.values()):
+            return {key: value for key, value in doc.items() if key not in projection}
         return {key:value for key,value in doc.items() if projection is None or key=='_id' or projection.get(key) or any(field.startswith(key+".") for field in projection)}
     def find(self,query,projection=None): return Cursor([self.project(row,projection) for row in self.docs if self.matches(row,query)])
     async def find_one(self,query,projection=None,*,sort=None):
@@ -84,6 +89,58 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
     async def record(self,**fields): return await self.client.post(self.base+'/cases/TC1',json={**self.payload,**fields})
     async def create_execution(self,**fields):
         return await self.client.post(self.base+'/executions',json={'title':'Release checks','release_cycle':'Release 2 / Cycle A','cases':[{'testcase_id':'TC1','version_id':self.version['version_id']}],'idempotency_key':'e'*32,**fields})
+
+    async def test_archive_hides_case_from_picker_and_preserves_pinned_execution(self):
+        case = self.db["testcases"].docs[0]
+        case.update(title="Save", description="", steps=[], code="", status="approved", created_by=self.user["email"])
+        review = test_design_routes.TestDesignReview(self.db)
+        draft = test_design_routes.TestDesignDraft(
+            case={**self.version["case"], "public_data": []}, idempotency_key="b" * 32,
+        )
+        replacement = await review.create("P1", "TC1", self.user["_id"], draft)
+        self.version = await review.approve("P1", "TC1", self.user["_id"], replacement["version_id"])
+        self.payload["version_id"] = self.version["version_id"]
+        pinned = await self.create_execution()
+        self.assertEqual(pinned.status_code, 201, pinned.text)
+        history = deepcopy(self.db["test_design_documents"].docs)
+        membership = AsyncMock(return_value=({}, {"role": "TESTER"}))
+        with patch.object(testcase_routes, "db", self.db), patch.object(testcase_routes, "require_project_member", membership):
+            self.assertEqual(len(await testcase_routes.project_testcases("P1", skip=0, limit=50, current_user=self.user)), 1)
+            for _ in range(2):
+                await testcase_routes.archive_catalog_testcase("TC1", "P1", self.user)
+            self.assertEqual(await testcase_routes.project_testcases("P1", skip=0, limit=50, current_user=self.user), [])
+            archived = await testcase_routes.project_testcases("P1", skip=0, limit=50, archived=True, current_user=self.user)
+            self.assertEqual([row.testcase_id for row in archived], ["TC1"])
+            self.assertEqual(await testcase_routes.list_testcases(project_id="P1", scenario_id=None, current_user=self.user), [])
+        self.assertEqual(history, self.db["test_design_documents"].docs)
+        state = await review.state("P1", "TC1")
+        self.assertTrue(state["archived"])
+        self.assertFalse(state["review_required"])
+        self.assertEqual(self.version["version_id"], state["active_version_id"])
+        blocked = await self.create_execution(idempotency_key="f" * 32)
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertIn("archived", blocked.json()["detail"]["cases"][0]["issues"][0])
+        recorded = await self.record(execution_id=pinned.json()["execution_id"], environment_id=None)
+        self.assertEqual(recorded.status_code, 201, recorded.text)
+
+    async def test_draft_readiness_uses_saved_environment_without_saving_design(self):
+        self.db["environments"].docs[0]["base_url"] = "https://qa.example.com/login"
+        case = {**self.version["case"], "public_data": [], "procedure": [
+            {"instruction": 'Click "Search"', "expected": 'In table "Users", there are 3 visible data rows'},
+        ], "assertions": [], "cleanup": []}
+        request = test_design_routes.DraftReadiness(case=case, environment_id="E1")
+        before = deepcopy(self.db["test_design_documents"].docs)
+        with (patch.object(test_design_routes, "db", self.db),
+              patch.object(test_design_routes, "require_project_admin", AsyncMock()),
+              patch.object(settings.features, "project_automation", True),
+              patch.object(settings.features, "project_action_library", True),
+              patch.object(settings, "app_env", "test")):
+            self.assertEqual(await test_design_routes.draft_readiness("P1", "TC1", request, self.user), {"issues": []})
+            request.case.cleanup = ["Remove saved record"]
+            result = await test_design_routes.draft_readiness("P1", "TC1", request, self.user)
+            self.assertIn("cleanup", result["issues"][0])
+        self.assertEqual(before, self.db["test_design_documents"].docs)
+        self.assertEqual(self.db["manual_test_executions"].docs, [])
 
     async def test_close_browser_requests_cleanup_only_for_a_held_project_window(self):
         execution_id = "a" * 32

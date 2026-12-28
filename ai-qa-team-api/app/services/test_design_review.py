@@ -59,10 +59,14 @@ class TestDesignReview:
             }
         return summaries
 
-    async def context(self, project, testcase):
+    async def context(self, project, testcase, *, active_only=False):
         case = await self.db["testcases"].find_one({"project_id": project, "testcase_id": testcase})
         if not case:
             raise HTTPException(404, "Test case not found in this project.")
+        if active_only and case.get("archived_at"):
+            raise HTTPException(409, "This test case is archived.")
+        # Catalog lifecycle metadata does not change the reviewed case version.
+        case = {key: value for key, value in case.items() if key not in {"archived_at", "archived_by"}}
         scenario = await self.db["scenarios"].find_one({"project_id": project, "scenario_id": case.get("scenario_id")})
         if not scenario or scenario.get("approved") is not True or not scenario.get("story_id"):
             raise HTTPException(409, "Review and approve the source scenario before test design approval.")
@@ -97,7 +101,8 @@ class TestDesignReview:
     async def state(self, project, testcase):
         self.gate()
         # Check existence even when the case has never had a review document.
-        if not await self.db["testcases"].find_one({"project_id": project, "testcase_id": testcase}):
+        case = await self.db["testcases"].find_one({"project_id": project, "testcase_id": testcase})
+        if not case:
             raise HTTPException(404, "Test case not found in this project.")
         document = await self.document(project, testcase)
         versions = list(reversed((document or {}).get("versions", [])))
@@ -111,7 +116,7 @@ class TestDesignReview:
         active_id = (document or {}).get("active_version_id")
         active = next((item for item in versions if item["version_id"] == active_id), None)
         stale = bool(active and (not current or active["context_digest"] != digest(current)))
-        return {"active_version_id": active_id, "review_required": not active or stale,
+        return {"active_version_id": active_id, "review_required": not active or stale, "archived": bool(case.get("archived_at")),
                 "context_ready": current is not None, "context_error": context_error,
                 "current_context": current, "approved_expected_rules": rules,
                 "versions": [{**item, "stale": not current or item["context_digest"] != digest(current)} for item in versions]}
@@ -127,7 +132,7 @@ class TestDesignReview:
                 if item["request_digest"] != request_digest:
                     raise HTTPException(409, "This save key was used with different content.")
                 return item
-        context, story, knowledge = await self.context(project, testcase)
+        context, story, knowledge = await self.context(project, testcase, active_only=True)
         if context["source_context_changed"] and not payload.acknowledge_source_changes:
             raise HTTPException(409, "Generated source context changed. Explicitly review the copied content against current approved knowledge before saving a successor.")
         try:
@@ -176,7 +181,7 @@ class TestDesignReview:
         version = next((item for item in (document or {}).get("versions", []) if item["version_id"] == version_id), None)
         if not version: raise HTTPException(404, "Design version not found in this project/case.")
         if version["status"] == "approved": return version  # Never reactivate an old approval.
-        current, _, _ = await self.context(project, testcase)
+        current, _, _ = await self.context(project, testcase, active_only=True)
         if version["context_digest"] != digest(current):
             raise HTTPException(409, "Story, scenario, case or approved knowledge changed. Review a successor draft.")
         if version.get("parent_version_id") != document.get("active_version_id"):

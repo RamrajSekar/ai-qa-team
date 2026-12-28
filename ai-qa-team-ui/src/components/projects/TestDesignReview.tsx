@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/utils/api";
 import type { CatalogCase } from "./ProjectTestCatalog";
+import ExecutionEnvironmentFields, { emptyEnvironmentSelection } from "./ExecutionEnvironmentFields";
 
 interface Design {
   title: string; purpose: string; role: string | null; preconditions: string[];
@@ -11,6 +12,8 @@ interface Design {
 }
 interface Version { approved_by?: string; approved_by_display_name?: string; approved_by_project_role?: string | null; approved_at?: string; approval_policy?: string; version_id: string; status: string; stale: boolean; case: Design; content_digest: string }
 interface ReviewState {
+  archived?: boolean;
+  automation_wording?: string;
   approval_policy?: { admin_only: boolean; can_approve: boolean };
   active_version_id: string | null; review_required: boolean; context_ready: boolean; context_error: string | null;
   current_context: { design_basis?: string; target_release?: string; criteria_basis?: string; story_snapshot: { acceptance_criteria: string }; knowledge_version_id: string | null; story_analysis_id: string | null; source_digest: string; source_context_changed: boolean } | null;
@@ -18,17 +21,17 @@ interface ReviewState {
 }
 const clean = (values: string[]) => values.map(item => item.trim()).filter(Boolean);
 
-type ReviewProps = { testcase: CatalogCase; projectId: string; canApprove: boolean; onApproved?: () => void };
+type ReviewProps = { testcase: CatalogCase; projectId: string; canApprove: boolean; executionReview?: boolean; onApproved?: () => void };
 
-export default function TestDesignReview({ testcase, projectId, canApprove, onApproved }: ReviewProps) {
-  const [open, setOpen] = useState(false);
-  return <details className="border rounded p-3" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer font-medium">Review &amp; approve test case</summary>
-    {open && <ReviewForm testcase={testcase} projectId={projectId} canApprove={canApprove} onApproved={onApproved} />}
+export default function TestDesignReview({ testcase, projectId, canApprove, executionReview, onApproved }: ReviewProps) {
+  const [open, setOpen] = useState(Boolean(executionReview || testcase.archived_at));
+  return <details className="border rounded p-3" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">{testcase.archived_at ? "Saved test designs" : "Review & approve test case"}</summary>
+    {open && <ReviewForm testcase={testcase} projectId={projectId} canApprove={canApprove} executionReview={executionReview} onApproved={onApproved} />}
   </details>;
 }
 
-function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps) {
+function ReviewForm({ testcase, projectId, canApprove, executionReview, onApproved }: ReviewProps) {
   const base = `/projects/${encodeURIComponent(projectId)}/test-design/cases/${encodeURIComponent(testcase.testcase_id)}`;
   const [state, setState] = useState<ReviewState | null>(null);
   const [design, setDesign] = useState<Design>({ title: testcase.title, purpose: testcase.purpose || testcase.description || testcase.title,
@@ -41,17 +44,41 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
   const [approvalId, setApprovalId] = useState<string | null>(null);
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [message, setMessage] = useState("");
+  const [readiness, setReadiness] = useState<string[]>();
+  const [showExecutionFields, setShowExecutionFields] = useState(Boolean(executionReview));
+  const [executionTarget, setExecutionTarget] = useState(() => {
+    if (!executionReview || typeof window === "undefined") return emptyEnvironmentSelection;
+    const query = new URLSearchParams(window.location.search);
+    return { ...emptyEnvironmentSelection, environment_id: query.get("environment") || "", credential_role: query.get("credential_role") };
+  });
   const saveKey = useRef<{ fingerprint: string; key: string } | null>(null);
+  const seeded = useRef(false);
   const approvalSection = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     const response = await apiFetch(base, { signal });
     if (!response.ok) throw new Error(typeof response.data?.detail === "string" ? response.data.detail : "Could not load test design review.");
-    if (!signal?.aborted) { setState(response.data); setParent(response.data.active_version_id); }
-  }, [base]);
-  useEffect(() => { const controller = new AbortController(); void load(controller.signal).catch(failure => {
-    if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load test design review.");
-  }); return () => controller.abort(); }, [load]);
+    if (!signal?.aborted) {
+      const current: ReviewState = response.data;
+      setState(current);
+      setParent(current.active_version_id);
+      if (!seeded.current && executionReview) {
+        const approved = current.versions.find(item => item.version_id === current.active_version_id);
+        if (approved) setDesign(approved.case);
+        seeded.current = true;
+      }
+    }
+  }, [base, executionReview]);
+  useEffect(() => {
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      void load(controller.signal).catch(failure => {
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load test design review.");
+      });
+    });
+    return () => controller.abort();
+  }, [load]);
 
   useEffect(() => {
     if (approvalId && !dirty) approvalSection.current?.scrollIntoView({ block: "end" });
@@ -67,7 +94,8 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
     if (!response.ok) throw new Error(typeof response.data?.detail === "string" ? response.data.detail : "Check all required fields and source references.");
     return response.data;
   }
-  function update(fields: Partial<Design>) { setDesign(current => ({ ...current, ...fields })); setDirty(true); setReviewed(false); }
+  function update(fields: Partial<Design>) { setDesign(current => ({ ...current, ...fields })); setDirty(true); setReviewed(false); setReadiness(undefined); }
+  const archived = Boolean(testcase.archived_at || state?.archived);
   const assertions = clean(design.assertions);
   const criteria = state?.current_context?.story_snapshot.acceptance_criteria || "";
   const criterionOptions = Array.from(new Set([...criteria.split(/\r?\n/).map(item => item.trim()).filter(Boolean), ...design.acceptance_criteria_refs]));
@@ -85,15 +113,18 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
   if (assertions.length > 20) blockers.push("Keep additional expected outcomes to 20 lines or fewer.");
   if (clean(design.cleanup).length > 15 || clean(design.preconditions).length > 15) blockers.push("Keep cleanup and preconditions to 15 lines each or fewer.");
   const activeVersion = state?.versions.find(version => version.version_id === state.active_version_id);
-  const mayApprove = state?.approval_policy?.can_approve ?? canApprove;
+  const mayApprove = !archived && (state?.approval_policy?.can_approve ?? canApprove);
   const adminOnly = state?.approval_policy?.admin_only ?? true;
   const candidate = state?.versions.find(version => version.version_id === approvalId && version.status === "draft") || state?.versions.find(version => version.status === "draft");
 
-  async function save() {
-    if (blockers.length) throw new Error("Resolve the listed items before saving.");
-    const content = { ...design, preconditions: clean(design.preconditions), assertions,
+  function draftContent() {
+    return { ...design, preconditions: clean(design.preconditions), assertions,
       cleanup: clean(design.cleanup), acceptance_criteria_refs: clean(design.acceptance_criteria_refs), rule_references: clean(design.rule_references),
       public_data: Object.entries(design.public_data).map(([name, value]) => ({ name, value })) };
+  }
+  async function save() {
+    if (blockers.length) throw new Error("Resolve the listed items before saving.");
+    const content = draftContent();
     const fingerprint = JSON.stringify([content, parent, acknowledged, state?.current_context]);
     if (saveKey.current?.fingerprint !== fingerprint) saveKey.current = { fingerprint, key: crypto.randomUUID().replaceAll("-", "") };
     const version: Version = await post(base, { case: content, parent_version_id: parent, acknowledge_source_changes: acknowledged, idempotency_key: saveKey.current.key });
@@ -102,7 +133,7 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
   }
   function copy(version: Version, forApproval = false) {
     setDesign(version.case); setParent(state?.active_version_id || null);
-    setAcknowledged(false); setReviewed(false); setDirty(!forApproval); setApprovalId(version.version_id); saveKey.current = null;
+    setAcknowledged(false); setReviewed(false); setDirty(!forApproval); setApprovalId(version.version_id); setReadiness(undefined); saveKey.current = null;
   }
   async function download(version: Version, format: "json" | "text") {
     const response = await apiFetch(`${base}/${version.version_id}/export?format=${format}`);
@@ -115,13 +146,13 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
   }
 
   return <div className="space-y-4 mt-3 test-design-review">
-    <div className="design-guide"><strong>1. Edit test steps → 2. Save draft → 3. Review &amp; approve</strong><p>Approval applies to an exact saved version. It does not start a test execution.</p></div>
-    {state && <p role="status">{state.review_required ? "Test case needs review" : "An approved version is available"}</p>}
+    {!archived && <div className="design-guide"><strong>1. Edit test steps → 2. Save draft → 3. Review &amp; approve</strong><p>Approval applies to an exact saved version. It does not start a test execution.</p></div>}
+    {state && <p role="status">{archived ? "Archived test case" : state.review_required ? "Test case needs review" : "An approved version is available"}</p>}
     {activeVersion?.approved_by && <p className="workspace-metadata">Approved by {activeVersion.approved_by_display_name || activeVersion.approved_by}{activeVersion.approved_by_project_role ? ` (${activeVersion.approved_by_project_role})` : ""}{activeVersion.approved_at ? ` · ${new Date(activeVersion.approved_at).toLocaleString()}` : ""}</p>}
-    {!mayApprove && adminOnly && <p>A project administrator must approve the saved draft. You can prepare it for review.</p>}
+    {!archived && !mayApprove && adminOnly && <p>A project administrator must approve the saved draft. You can prepare it for review.</p>}
     {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
-    {!adminOnly && <p>Any authorized project member can approve the saved version.</p>}
-    <fieldset disabled={busy} className="space-y-3"><legend className="font-semibold">Test case draft</legend>
+    {!archived && !adminOnly && <p>Any authorized project member can approve the saved version.</p>}
+    {!archived && <><fieldset disabled={busy || !state} className="space-y-3"><legend className="font-semibold">Test case draft</legend>
       <label className="block">Test case title<input className="border rounded w-full p-2" value={design.title} maxLength={240} onChange={event => update({ title: event.target.value })} /></label>
       <label className="block">Purpose<textarea className="border rounded w-full p-2" value={design.purpose} maxLength={1500} onChange={event => update({ purpose: event.target.value })} /></label>
       <label className="block">Application role (optional)<input className="border rounded w-full p-2" value={design.role || ""} maxLength={100} onChange={event => update({ role: event.target.value || null })} /></label>
@@ -132,6 +163,29 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
         <button className="workspace-button" onClick={() => update({ procedure: design.procedure.filter((_, i) => i !== index) })}>Remove Test Step {index+1}</button>
       </div>)}
       <button className="workspace-button" disabled={design.procedure.length >= 40} onClick={() => update({ procedure: [...design.procedure, { instruction: "", expected: "" }] })}>Add Test Step</button>
+      <details className="border rounded p-3 space-y-3" open={showExecutionFields} onToggle={event => setShowExecutionFields(event.currentTarget.open)}>
+        <summary className="font-semibold">Execution checks and cleanup</summary>
+        <label className="block">Additional expected results (one per line)<textarea className="border rounded w-full p-2" value={design.assertions.join("\n")}
+          onChange={event => update({ assertions: event.target.value.split("\n") })} /></label>
+        <label className="block">Cleanup (one per line)<textarea className="border rounded w-full p-2" value={design.cleanup.join("\n")}
+          onChange={event => update({ cleanup: event.target.value.split("\n") })} /></label>
+        {clean(design.cleanup).length > 0 && <p>Cases with required cleanup can run manually. Clear cleanup here only if the case needs none.</p>}
+        {state?.automation_wording && <details><summary>Supported automation wording</summary><pre className="whitespace-pre-wrap text-sm">{state.automation_wording}</pre></details>}
+        {showExecutionFields && canApprove && state?.automation_wording && <>
+          <ExecutionEnvironmentFields projectId={projectId} value={executionTarget} disabled={busy} showBrowser={false}
+            onChange={selection => { setExecutionTarget(selection); setReadiness(undefined); }} />
+          <button type="button" className="workspace-button" disabled={busy || !executionTarget.environment_id || blockers.length > 0} onClick={() => void action(async () => {
+            setReadiness(undefined);
+            const result = await post(`${base}/draft-readiness`, {
+              environment_id: executionTarget.environment_id, credential_role: executionTarget.credential_role, case: draftContent(),
+            });
+            setReadiness(result.issues);
+          })}>Check draft automation readiness</button>
+        </>}
+        {readiness && (readiness.length > 0
+          ? <ul className="list-disc pl-5" aria-label="Draft readiness issues">{readiness.map(issue => <li key={issue}>{issue}</li>)}</ul>
+          : <p role="status">The draft uses supported automation steps and checks. Save and approve it before creating an execution.</p>)}
+      </details>
       <fieldset className="space-y-2"><legend className="font-semibold">{state?.current_context?.criteria_basis ? "Requirements covered (optional)" : "Acceptance criteria covered (optional)"}</legend><p>Optionally select relevant approved or provisional requirements.</p>
         {!criterionOptions.length && <p>No criteria available to link.</p>}
         {criterionOptions.map((quote, index) => <label className="review-choice" key={quote}><input type="checkbox" checked={design.acceptance_criteria_refs.includes(quote)} disabled={!design.acceptance_criteria_refs.includes(quote) && design.acceptance_criteria_refs.length >= 15} onChange={event => update({ acceptance_criteria_refs: event.target.checked ? [...design.acceptance_criteria_refs, quote] : design.acceptance_criteria_refs.filter(value => value !== quote) })} /><span>Criterion {index+1}: {quote}{!criteria.includes(quote) && " (no longer in source story)"}</span></label>)}
@@ -151,6 +205,10 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
         {dirty ? <button className="workspace-button" disabled={busy} onClick={() => copy(candidate, true)} aria-label="Review saved draft">Review</button> : <>
           <ol className="list-decimal pl-6">{candidate.case.procedure.map((step, index) => <li key={index}><p>{step.instruction}</p><p>Expected: {step.expected}</p></li>)}</ol>
           <p>Acceptance-criteria links: {candidate.case.acceptance_criteria_refs.join("; ") || "None selected"}</p>
+          {(candidate.case.assertions.length > 0 || candidate.case.cleanup.length > 0) && <details><summary>Saved execution checks and cleanup</summary>
+            {candidate.case.assertions.length > 0 && <ul>{candidate.case.assertions.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+            {candidate.case.cleanup.length > 0 && <p>Cleanup: {candidate.case.cleanup.join("; ")}</p>}
+          </details>}
           <details><summary>Saved review fields</summary><pre className="whitespace-pre-wrap text-sm">{JSON.stringify(candidate.case,
             (key, value) => ["assertions", "cleanup", "public_data"].includes(key) ? undefined : value, 2)}</pre></details>
           {mayApprove && <label className="review-choice"><input type="checkbox" disabled={busy || candidate.stale} checked={reviewed} onChange={event => setReviewed(event.target.checked)} />I reviewed the saved test steps, expected results and source links.</label>}
@@ -158,13 +216,13 @@ function ReviewForm({ testcase, projectId, canApprove, onApproved }: ReviewProps
       </>}
       {mayApprove && <button className="workspace-button workspace-primary" disabled={busy || !candidate || candidate.stale || dirty || !reviewed} onClick={() => candidate && void action(async () => { await post(`${base}/${candidate.version_id}/approve`, {}); if (onApproved) { onApproved(); return; } await load(); setReviewed(false); setMessage("Test case approved. No execution was started."); })}>Approve Test Case</button>}
       {candidate && dirty && <p>Editor changes are not included in the saved draft. Save your changes, or choose Review saved draft to load that exact version.</p>}
-    </div>
+    </div></>}
     <button className="workspace-button" disabled={busy} onClick={() => void action(load)}>Refresh design review</button>
     {!!state?.versions.length && <details><summary>Saved version history and exports</summary>{state.versions.map(version => <details key={version.version_id} className="border rounded p-3"><summary>{version.case.title} · {version.status}{version.stale ? " · source review required" : ""}</summary>
       <pre className="whitespace-pre-wrap text-sm">{JSON.stringify(version.case, null, 2)}</pre><p className="workspace-metadata">Version {version.version_id} · Digest {version.content_digest}</p>
       {version.approved_by && <p>Approved by {version.approved_by_display_name || version.approved_by} · User {version.approved_by}{version.approved_by_project_role ? ` · Project role ${version.approved_by_project_role}` : ""}{version.approved_at ? ` · ${new Date(version.approved_at).toLocaleString()}` : ""}{version.approval_policy ? ` · Policy: ${version.approval_policy.replaceAll("_", " ")}` : ""}</p>}
-      <button className="workspace-button" disabled={busy} onClick={() => copy(version)}>Copy into successor editor</button>
-      {version.status === "draft" && <button className="workspace-button" disabled={busy} onClick={() => copy(version, true)} aria-label="Review this saved draft">Review</button>}
+      {!archived && <button className="workspace-button" disabled={busy} onClick={() => copy(version)}>Copy into successor editor</button>}
+      {!archived && version.status === "draft" && <button className="workspace-button" disabled={busy} onClick={() => copy(version, true)} aria-label="Review this saved draft">Review</button>}
       {version.status === "approved" && <><button className="workspace-button" disabled={busy} onClick={() => void action(() => download(version, "text"))}>Export approved text</button><button className="workspace-button" disabled={busy} onClick={() => void action(() => download(version, "json"))}>Export approved JSON</button></>}
     </details>)}</details>}
   </div>;

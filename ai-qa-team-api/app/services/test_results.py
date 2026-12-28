@@ -49,12 +49,14 @@ class TestResults:
     def public(record):
         return TestResult.model_validate({key: value for key, value in record.items() if key in TestResult.model_fields}).model_dump()
 
-    async def eligible(self, project, case):
+    async def eligible(self, project, case, *, allow_archived=False):
         try:
             state = await TestDesignReview(self.db).state(project, case)
         except HTTPException as exc:
             if exc.status_code not in (403, 409): raise
             return None, "Enable test design review and approve a current test design before recording results."
+        if state.get("archived") and not allow_archived:
+            return None, "This case is archived. Remove it from the new execution."
         version = next((v for v in state["versions"] if v["version_id"] == state["active_version_id"] and v["status"] == "approved"), None)
         if not version or state["review_required"]:
             return None, (state.get("context_error") or

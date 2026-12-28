@@ -71,7 +71,7 @@ class PendingProjectReviews:
                     "Review recorded requirements changes." if requirements_review else "", owner=item.get("created_by"))
 
         async def cases():
-            values = await source("testcases", "testcase_id")
+            values = await source("testcases", "testcase_id", {"archived_at": None})
             if not values:
                 return
             TestDesignReview.gate()
