@@ -40,6 +40,16 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
   const validTitle = Boolean(title.trim() && release.trim());
   const keys = useRef(new Map<string, string>());
 
+  function reviewHref(testcaseId: string, approvalIssue: boolean) {
+    const query = new URLSearchParams({ review: testcaseId });
+    if (!approvalIssue && selection.environment_id) {
+      query.set("automation", "1");
+      query.set("environment", selection.environment_id);
+      if (selection.credential_role) query.set("credential_role", selection.credential_role);
+    }
+    return `${root}/testcases?${query}`;
+  }
+
   async function checkReadiness() {
     setBusy(true); setError("");
     try {
@@ -87,6 +97,7 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
   return <WorkspaceDialog open visibleHeader title={automationEnabled ? "Create test execution" : "Create manual test execution"}
     heading="Create Test Execution" description="Pin up to 10 current approved cases." onClose={onClose} busy={busy}
     className="workspace-dialog-wide" actions={<>
+      {readiness && !validTitle && <p className="text-sm">Enter an execution title and release or cycle details above.</p>}
       <button type="button" className="workspace-button" disabled={busy} onClick={onClose}>{locked ? "Close" : "Cancel"}</button>
       {!automated && <button type="submit" form={formId} className="workspace-button workspace-primary" disabled={busy || !validTitle || !approved}>Create manual execution</button>}
       {ready.length > 0 && (created.automated ? <Link className="workspace-button workspace-primary" href={created.automated}>Open automated execution</Link>
@@ -113,7 +124,7 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
         return <li key={item.testcase_id}><div className="flex flex-wrap items-center gap-2">
           <strong>{item.title}</strong>
           {check && <DesignBadge tone={check.issues.length ? "warning" : "positive"}>{check.issues.length ? "Needs attention" : "Ready for automation"}</DesignBadge>}
-          {!!check?.issues.length && <Link className="design-source-link" href={`${root}/testcases?edit=${encodeURIComponent(item.testcase_id)}`}>Review or edit case</Link>}
+          {!!check?.issues.length && <Link className="design-source-link" href={reviewHref(item.testcase_id, Boolean(approval?.issues.length))}>Review test design</Link>}
           {!!approval?.issues.length && <button type="button" className="workspace-button" disabled={busy || locked}
             onClick={() => { setExcluded(previous => [...previous, item.testcase_id]); setReadiness(undefined); setError(""); }}>Remove from execution</button>}
         </div>{!!check?.issues.length && <ul className="list-disc pl-5">{check.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}</li>;

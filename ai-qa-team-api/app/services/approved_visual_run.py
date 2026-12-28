@@ -26,11 +26,14 @@ class ApprovedVisualRuns:
     def approval_head(project_id, testcase_id):
         return {'_id': 'head:' + digest([project_id, testcase_id]), 'project_id': project_id}
 
-    async def source(self, project_id, testcase_id):
+    async def source(self, project_id, testcase_id, *, active_only=False):
         scope = {'project_id': project_id}
         testcase = await self.db['testcases'].find_one({**scope, 'testcase_id': testcase_id})
         if not testcase:
             raise HTTPException(404, 'Test case not found.')
+        if active_only and testcase.get('archived_at'):
+            raise HTTPException(409, 'This test case is archived.')
+        testcase = {key: value for key, value in testcase.items() if key not in {'archived_at', 'archived_by'}}
         scenario = await self.db['scenarios'].find_one({**scope, 'scenario_id': testcase.get('scenario_id')})
         if not scenario or scenario.get('approved') is not True or not scenario.get('story_id'):
             raise HTTPException(409, 'An approved scenario linked to a story is required.')
@@ -41,7 +44,7 @@ class ApprovedVisualRuns:
         return story['story_id'], scenario['scenario_id'], criteria, digest([testcase, scenario, story])
 
     async def approve(self, project_id, testcase_id, reviewer, payload):
-        story_id, scenario_id, criteria, source_digest = await self.source(project_id, testcase_id)
+        story_id, scenario_id, criteria, source_digest = await self.source(project_id, testcase_id, active_only=True)
         test = ApprovedVisualTest(
             **payload.model_dump(), version_id=uuid4().hex, testcase_id=testcase_id,
             story_id=story_id, scenario_id=scenario_id, source_digest=source_digest,
@@ -70,7 +73,7 @@ class ApprovedVisualRuns:
             raise HTTPException(404, 'Approved test or environment not found.')
         test = ApprovedVisualTest.model_validate_json(json.dumps(approval['test']))
         head = await versions.find_one(self.approval_head(project_id, test.testcase_id))
-        _, _, _, current_digest = await self.source(project_id, test.testcase_id)
+        _, _, _, current_digest = await self.source(project_id, test.testcase_id, active_only=True)
         if not head or head['active_version_id'] != test.version_id or current_digest != test.source_digest:
             raise HTTPException(409, 'Approval is stale. Review and approve the test again.')
         environment_digest = digest(environment, self.environment_digest_key)

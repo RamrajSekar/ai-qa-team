@@ -8,8 +8,9 @@ type Environment = { env_id: string; name: string; roles: string[]; browsers: st
 export type EnvironmentSelection = { environment_id: string; browser: string; credential_role: string | null };
 export const emptyEnvironmentSelection: EnvironmentSelection = { environment_id: "", browser: "", credential_role: null };
 
-export default function ExecutionEnvironmentFields({ projectId, value, onChange, disabled }: {
+export default function ExecutionEnvironmentFields({ projectId, value, onChange, disabled, showBrowser = true }: {
   projectId: string; value: EnvironmentSelection; onChange: (selection: EnvironmentSelection) => void; disabled: boolean;
+  showBrowser?: boolean;
 }) {
   const [environments, setEnvironments] = useState<Environment[]>();
   const [error, setError] = useState(false);
@@ -42,7 +43,7 @@ export default function ExecutionEnvironmentFields({ projectId, value, onChange,
       <option value="">{environments?.length === 0 ? "No supported environments" : "Select a saved environment"}</option>
       {environments?.map(item => <option key={item.env_id} value={item.env_id}>{item.name} ({item.env_id})</option>)}
     </select></label>
-    <label>Browser<select aria-label="Browser" aria-describedby={showBrowserHelp ? browserHelp : undefined}
+    {showBrowser && <><label>Browser<select aria-label="Browser" aria-describedby={showBrowserHelp ? browserHelp : undefined}
       required value={value.browser} disabled={disabled || !environment?.browsers.length}
       onChange={event => onChange({ ...value, browser: event.target.value })}>
       <option value="">{environment && !environment.browsers.length ? "No browser configured for this environment" : "Select a browser"}</option>
@@ -55,7 +56,7 @@ export default function ExecutionEnvironmentFields({ projectId, value, onChange,
       {value.browser === "local" && environment.keep_browser_open_after_run && <p>Chrome stays open for up to 60 seconds after the run.</p>}
       {value.browser === "device" && <p>{environment.default_headed ? "Chrome opens on the paired device." : "Chrome runs headless on the paired device."}</p>}
       {browserStackUnavailable && <p>Check the BrowserStack connection under Environment Setup → Execution.</p>}
-    </div>}
+    </div>}</>}
     <label>Credential role<select aria-label="Credential role" value={value.credential_role || ""} disabled={disabled || !environment}
       onChange={event => onChange({ ...value, credential_role: event.target.value || null })}>
       <option value="">No saved login</option>{environment?.roles.map(item => <option key={item}>{item}</option>)}

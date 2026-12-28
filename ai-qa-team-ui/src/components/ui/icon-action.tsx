@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { Bug, Check, CheckCheck, CircleHelp, Copy, Eye, Link2, List, Pencil, Play, RefreshCw, Send, Trash2, Video, X, XCircle } from "lucide-react";
+import { Archive, Bug, Check, CheckCheck, CircleHelp, Copy, Eye, Link2, List, Pencil, Play, RefreshCw, Send, Trash2, Video, X, XCircle } from "lucide-react";
 import styles from "./icon-action.module.css";
 
-const icons = { view: Eye, review: Eye, edit: Pencil, delete: Trash2, remove: Trash2, record: Play, recording: Video, bug: Bug, link: Link2, bugs: List,
+const icons = { view: Eye, review: Eye, edit: Pencil, archive: Archive, delete: Trash2, remove: Trash2, record: Play, recording: Video, bug: Bug, link: Link2, bugs: List,
   approve: Check, approveAll: CheckCheck, reject: X, rejectAll: XCircle, clarify: CircleHelp, refresh: RefreshCw, submit: Send, clone: Copy };
 type Action = keyof typeof icons;
 

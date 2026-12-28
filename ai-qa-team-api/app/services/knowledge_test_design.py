@@ -39,7 +39,8 @@ def test_case_instructions():
         "Replace angle-bracket placeholders with grounded values, keep the double quotes, and choose one option where alternatives are shown. "
         "Use exact labels and observations from the approved inputs. Use public_data names for ordinary field values, and the selected "
         "environment role for sign-in. Never invent page paths, selectors, labels, credential values, or checks. "
-        "Preserve verbatim steps mapped to an approved business flow. Keep unsupported steps or essential cleanup in natural language for "
+        "Preserve verbatim steps mapped to an approved business flow. Leave cleanup empty unless the approved inputs require cleanup. "
+        "Put a table or page check in the expected result of the action that should produce it. Keep unsupported steps or essential cleanup in natural language for "
         "manual review rather than dropping coverage or claiming readiness. Use the same check wording for additional assertions where supported. "
         "Automation readiness and human approval are confirmed separately.\n"
         + supported_wording(portable=portable)

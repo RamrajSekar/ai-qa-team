@@ -1,14 +1,17 @@
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from pydantic import BaseModel, Field
 
 from app.db.connection import db
 from app.config import settings
-from app.models.test_design_review import TestDesignDraft
+from app.models.test_design_review import ReviewedTestCase, TestDesignDraft
 from app.routes.approved_visual_runs import actor_id, require_development
 from app.services.automation_preview import LOGIN_URL, orangehrm_preview
 from app.services.orangehrm_automation import OrangeHRMRuns, RunSelection
 from app.services.test_design_review import TestDesignReview
+from app.services.project_actions import supported_wording
+from app.services.project_browser_plan import available, compile_case, enabled_action_library, require_available, target_host
 from app.utils.auth_dependency import get_current_user
 from app.utils.feature_flags import feature_required
 from app.utils.project_authorization import require_project_member, require_project_admin
@@ -27,7 +30,35 @@ async def state(project_id: str, testcase_id: CaseId, response: Response, user=D
     result = await TestDesignReview(db).state(project_id, testcase_id)
     result["approval_policy"] = {"admin_only": settings.features.test_design_admin_review,
                                  "can_approve": not settings.features.test_design_admin_review or membership.get("role") == "ADMIN"}
+    if available() and not result["archived"]:
+        result["automation_wording"] = supported_wording(portable=enabled_action_library() is not None)
     return result
+
+
+class DraftReadiness(BaseModel):
+    case: ReviewedTestCase
+    environment_id: str = Field(min_length=1, max_length=128)
+    credential_role: str | None = Field(default=None, max_length=128)
+
+
+@router.post("/cases/{testcase_id}/draft-readiness")
+async def draft_readiness(project_id: str, testcase_id: CaseId, payload: DraftReadiness, user=Depends(get_current_user)):
+    await require_project_admin(project_id, user)
+    require_available()
+    case = await db["testcases"].find_one({"project_id": project_id, "testcase_id": testcase_id, "archived_at": None}, {"_id": 1})
+    if not case:
+        raise HTTPException(404, "Active test case not found in this project.")
+    environment = await db["environments"].find_one({"project_id": project_id, "env_id": payload.environment_id},
+        {"base_url": 1, "credentials.role": 1, "credentials.password_configured": 1, "credentials.credential_id": 1})
+    if not environment:
+        raise HTTPException(404, "Environment not found in this project.")
+    role = next((item["role"] for item in environment.get("credentials", [])
+                 if item.get("role") == payload.credential_role
+                 and item.get("password_configured") and item.get("credential_id")), None)
+    url = environment.get("base_url") or ""
+    _, issues = compile_case(payload.case.model_dump(), url, target_host(url), role,
+                             action_library=enabled_action_library())
+    return {"issues": issues}
 
 
 @router.post("/cases/{testcase_id}", status_code=201)

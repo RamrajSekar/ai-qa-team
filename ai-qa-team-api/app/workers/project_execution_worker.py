@@ -39,7 +39,7 @@ async def private_payload(db, row, case, *, external_worker=False):
     if not hmac.compare_digest(row["manifest_digest"], digest([project, manifest], settings.jwt_secret_key.encode())):
         raise HTTPException(409, "Execution approval changed.")
     await authorize(db, row, admin_only=True)
-    version, _ = await TestResults(db).eligible(project, case["testcase_id"])
+    version, _ = await TestResults(db).eligible(project, case["testcase_id"], allow_archived=True)
     if not version or any(version.get(key) != case["specification"][key] for key in ("version_id", "content_digest")):
         raise HTTPException(409, "The test case approval changed.")
     saved = manifest["environment"]

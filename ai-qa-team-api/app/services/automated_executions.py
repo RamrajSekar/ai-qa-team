@@ -198,8 +198,10 @@ class AutomatedExecutions:
             raise HTTPException(422, "Select a current environment role with a saved password.")
         cases = []
         for selected in payload.cases:
-            version, _ = await self.design.eligible(project, selected.testcase_id)
-            if not version or version["version_id"] != selected.version_id:
+            version, reason = await self.design.eligible(project, selected.testcase_id)
+            if not version:
+                raise HTTPException(409, reason or "A selected case is no longer available for execution.")
+            if version["version_id"] != selected.version_id:
                 raise HTTPException(409, "A selected case approval changed. Refresh your selection.")
             plan, issues = compile_case(version["case"], url, host, payload.credential_role,
                                         action_library=enabled_action_library())

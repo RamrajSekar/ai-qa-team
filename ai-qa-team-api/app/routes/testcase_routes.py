@@ -21,7 +21,7 @@ from app.services.ai.base_provider import LLMProviderError
 from app.services.ai.ai_configuration_service import public_error
 
 from app.utils.feature_flags import feature_required
-from app.utils.project_authorization import require_project_member
+from app.utils.project_authorization import ADMIN, require_project_member, user_id
 
 router = APIRouter(prefix="/testcases", tags=["Test Cases"])
 
@@ -310,7 +310,7 @@ async def list_testcases(
     current_user=Depends(get_current_user),
     _: None = Depends(subscription_required("scenarios")),
 ):
-    filter_q: dict = {}
+    filter_q: dict = {"archived_at": None}
 
     if project_id:
         await require_project_member(project_id, current_user)
@@ -352,15 +352,32 @@ async def project_testcases(
     project_id: str,
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
+    archived: Annotated[bool, Query()] = False,
     current_user=Depends(get_current_user),
 ):
     await require_project_member(project_id, current_user)
-    cursor = db["testcases"].find({"project_id": project_id}, {"_id": 0}).sort("testcase_id", 1).skip(skip).limit(limit)
+    cursor = db["testcases"].find({"project_id": project_id,
+        "archived_at": {"$ne": None} if archived else None}, {"_id": 0}).sort("testcase_id", 1).skip(skip).limit(limit)
     documents = [doc async for doc in cursor]
     approvals = await TestDesignReview(db).saved_approval_summaries(
         project_id, [doc["testcase_id"] for doc in documents if doc.get("testcase_id")],
     )
     return [TestCaseResponse(**{**doc, **approvals.get(doc.get("testcase_id"), {})}) for doc in documents]
+
+
+@router.post("/{testcase_id}/archive", dependencies=[Depends(feature_required("test_generation"))])
+async def archive_catalog_testcase(testcase_id: str, project_id: str, current_user=Depends(get_current_user)):
+    _, membership = await require_project_member(project_id, current_user)
+    scope = {"project_id": project_id, "testcase_id": testcase_id}
+    if membership.get("role") != ADMIN:
+        scope["created_by"] = current_user["email"]
+    if not await db["testcases"].find_one(scope, {"_id": 1}):
+        raise HTTPException(404, "Test case not found or access denied.")
+    await db["testcases"].update_one({**scope, "archived_at": None}, {"$set": {
+        "archived_at": datetime.now(timezone.utc).isoformat(),
+        "archived_by": user_id(current_user) or current_user["email"],
+    }})
+    return {"ok": True}
 
 
 class CatalogTestCaseEdit(BaseModel):
