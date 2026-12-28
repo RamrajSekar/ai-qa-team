@@ -41,6 +41,7 @@ Added `LEGACY_STORY_SCENARIOS`, `LEGACY_RECORDING_SCENARIOS` and
 scenario routes resolve the selected version; request metadata and new scenario
 records retain its identity. This preserves legacy usage accounting, not a new
 dollar budget or a claim that the legacy gateway is fully metered.
+Expand **Legacy prompts** in Platform Admin → Prompts to access their histories.
 
 Customer context stays outside the shared registry. Allowlisted `{{name}}` slots
 are substituted once, with no eval, script execution or general template engine.
