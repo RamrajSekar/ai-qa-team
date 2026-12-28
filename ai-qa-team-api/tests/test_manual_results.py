@@ -13,7 +13,7 @@ import test_test_design_review as design_fixture
 from app.config import settings
 from app.routes import test_design_routes, test_result_routes as routes, testcase_routes
 from app.services.test_results import TestResults, validate_step_results
-from app.workers.project_execution_worker import private_payload
+from app.workers.project_execution_worker import ActionLibraryUnavailable, private_payload
 from app.workers.orangehrm_automation_worker import OrangeHRMWorker
 
 class Cursor:
@@ -359,6 +359,36 @@ class ManualResultTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code, 200)
             self.assertNotIn("PRIVATE_PIXEL_CANARY", result.text)
             self.assertTrue(result.json()["case_runs"][0]["automatic_snapshot_available"])
+
+    async def test_local_dropdown_execution_requires_the_action_library_on_the_worker(self):
+        self.db["environments"].docs[0].update(base_url="https://qa.example.com/users", revision=1)
+        version = {"version_id": self.version["version_id"], "content_digest": "approved-digest", "case": {
+            "title": "Filter by User Role",
+            "procedure": [{
+                "instruction": 'Choose "ESS" from dropdown "User Role"',
+                "expected": 'Option "ESS" is selected in dropdown "User Role"',
+            }],
+        }}
+        request = {"title": "Local dropdown check", "release_cycle": "Cycle 1", "environment_id": "E1",
+                   "browser": "local", "idempotency_key": "d" * 32, "require_ready": True,
+                   "cases": [{"testcase_id": "TC1", "version_id": version["version_id"]}]}
+        with (patch.object(routes, "require_project_admin", routes.require_project_member),
+              patch.object(settings.features, "project_automation", True),
+              patch.object(settings.features, "project_action_library", True),
+              patch.object(TestResults, "eligible", return_value=(version, None)),
+              patch("app.workers.project_execution_worker.authorize"),
+              patch("app.workers.project_execution_worker.worker_browser_configured", return_value=True)):
+            created = await self.client.post(self.base + "/executions/automated", json=request)
+            self.assertEqual(created.status_code, 201, created.text)
+            row = self.db["manual_test_executions"].docs[0]
+            pinned_case = row["manifest"]["cases"][0]
+            with patch.object(settings.features, "project_action_library", False):
+                with self.assertRaises(ActionLibraryUnavailable):
+                    await private_payload(self.db, row, pinned_case)
+            payload = await private_payload(self.db, row, pinned_case)
+            self.assertEqual(payload["plan"], pinned_case["plan"])
+            self.assertEqual(payload["plan"]["steps"][0]["action"]["kind"], "choose_dropdown_option")
+            self.assertEqual(payload["plan"]["steps"][0]["check"]["kind"], "dropdown_option_selected")
 
     async def test_browserstack_uses_the_saved_host_without_an_environment_proxy_mapping(self):
         self.db["environments"].docs[0].update(base_url="https://other.example.com/login", revision=1)

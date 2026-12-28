@@ -62,13 +62,16 @@ class HostedExecutionTest(unittest.IsolatedAsyncioTestCase):
                            "cases": [{"plan": {"steps": [{"action": {"kind": action}}], "assertions": []}}]}}
                     rows = SimpleNamespace(find_one=AsyncMock(return_value=row),
                         update_one=AsyncMock(side_effect=[SimpleNamespace(matched_count=0), SimpleNamespace(matched_count=1)]))
-                    report = GithubBrowserReport(checks={"step:0": verdict}, cleanup=True, step_reasons={},
+                    reasons = {"step:0": "control_disabled"} if action == "click" else {}
+                    report = GithubBrowserReport(checks={"step:0": verdict}, cleanup=True, step_reasons=reasons,
                                                  snapshot={"step": "step:0", "png": png})
                     slots = SimpleNamespace(delete_one=AsyncMock())
                     await hosted.finish({"approved_visual_execution_slots": slots}, rows,
                                         hosted.scope_for("PRJ", "execution"), "123", report, binding=binding)
                     outcome = rows.update_one.await_args.args[1]["$set"]["case_runs"][0]
                     self.assertEqual("automatic_snapshot" in outcome, expected)
+                    if reasons:
+                        self.assertIn("stayed disabled", outcome["step_reasons"]["step:0"])
 
     async def test_another_run_cannot_claim_or_read_credentials(self):
         rows = SimpleNamespace(find_one=AsyncMock(side_effect=[None, {"github_run_id": "123"}]))

@@ -1,10 +1,10 @@
 "use client";
-import { useId, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { WorkspaceDialog } from "@/components/ui/workspace-dialog";
 import { apiFetch } from "@/utils/api";
-import ExecutionEnvironmentFields, { emptyEnvironmentSelection } from "./ExecutionEnvironmentFields";
+import ExecutionEnvironmentFields, { emptyEnvironmentSelection, type EnvironmentSelection } from "./ExecutionEnvironmentFields";
 import { DesignBadge } from "./DesignWorkspace";
 
 type SelectedCase = { testcase_id: string; version_id: string; title: string };
@@ -39,6 +39,12 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
   const locked = Boolean(created.automated || created.manual);
   const validTitle = Boolean(title.trim() && release.trim());
   const keys = useRef(new Map<string, string>());
+  const usedInitialSelection = useRef(false);
+  const applySuggestedSelection = useCallback((suggestion: EnvironmentSelection) => {
+    if (usedInitialSelection.current) return;
+    usedInitialSelection.current = true;
+    setSelection(suggestion);
+  }, []);
 
   function reviewHref(testcaseId: string, approvalIssue: boolean) {
     const query = new URLSearchParams({ review: testcaseId });
@@ -114,8 +120,9 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
       {automationEnabled ? <label>Mode<select aria-label="Mode" value={mode} disabled={busy || locked} onChange={event => { setError(""); setReadiness(undefined); setMode(event.target.value === "automated" ? "automated" : "manual"); }}>
         <option value="manual">Manual</option><option value="automated">Automated</option>
       </select></label> : <p>Mode: <strong>Manual</strong></p>}
-      {automated && <><ExecutionEnvironmentFields projectId={projectId} value={selection} onChange={value => { setSelection(value); setReadiness(undefined); setError(""); }} disabled={busy || locked} />
-        <button type="button" className="workspace-button" disabled={busy || locked || !approved || !selection.environment_id || !selection.browser}
+      {automated && <><ExecutionEnvironmentFields projectId={projectId} value={selection} onChange={value => { setSelection(value); setReadiness(undefined); setError(""); }} disabled={busy || locked}
+        onSuggestedSelection={applySuggestedSelection} />
+        <button type="button" className="workspace-button workspace-primary" disabled={busy || locked || !approved || !selection.environment_id || !selection.browser}
           onClick={() => void checkReadiness()}>{readiness ? "Check readiness again" : "Check automation readiness"}</button></>}
       {readiness && <p role="status">{ready.length ? `${ready.length} ready for automation` : "No cases ready for automation"} · {manualOnly.length} {manualOnly.length === 1 ? "needs" : "need"} attention</p>}
       <ul className="space-y-2">{included.map(item => {

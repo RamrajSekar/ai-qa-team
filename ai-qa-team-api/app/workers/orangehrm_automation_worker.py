@@ -32,6 +32,21 @@ SIGN_IN_REASONS = {
     "sign_in_rejected": ("failed", "OrangeHRM reported invalid credentials after sign-in."),
 }
 
+PROJECT_STEP_REASONS = {
+    "control_disabled": ({"click", "choose_dropdown_option"}, "failed",
+                         "The browser found the approved control, but it stayed disabled through the wait."),
+    "click_target_unavailable": ({"click"}, "blocked",
+                                 "The browser could not identify one visible, enabled target for this click."),
+    "dropdown_target_unavailable": ({"choose_dropdown_option"}, "blocked",
+                                     "The browser could not identify one visible, enabled dropdown with the approved label."),
+    "dropdown_option_unavailable": ({"choose_dropdown_option"}, "blocked",
+                                     "The browser could not identify one enabled option in the approved dropdown."),
+    "dropdown_observation_unavailable": ({"choose_dropdown_option"}, "blocked",
+                                          "The browser clicked the option, but could not read the resulting selection."),
+    "dropdown_selection_not_observed": ({"choose_dropdown_option"}, "failed",
+                                        "The browser clicked the option, but the dropdown still showed a different value."),
+}
+
 
 def sign_in_messages(reasons, checks, sign_in_steps):
     if not isinstance(reasons, dict) or not reasons.keys() <= sign_in_steps:
@@ -41,6 +56,23 @@ def sign_in_messages(reasons, checks, sign_in_steps):
         if not isinstance(code, str) or code not in SIGN_IN_REASONS or checks[identity] != SIGN_IN_REASONS[code][0]:
             raise RuntimeError("Invalid sign-in diagnostic")
         messages[identity] = SIGN_IN_REASONS[code][1]
+    return messages
+
+
+def project_step_messages(reasons, checks, step_actions):
+    if not isinstance(reasons, dict) or not reasons.keys() <= step_actions.keys():
+        raise RuntimeError("Invalid project step diagnostics")
+    sign_in_steps = {identity for identity, action in step_actions.items() if action == "sign_in"}
+    messages = sign_in_messages({key: value for key, value in reasons.items() if key in sign_in_steps},
+                                checks, sign_in_steps)
+    for identity in reasons.keys() - sign_in_steps:
+        code = reasons[identity]
+        if not isinstance(code, str) or code not in PROJECT_STEP_REASONS:
+            raise RuntimeError("Invalid project step diagnostic")
+        actions, result, message = PROJECT_STEP_REASONS[code]
+        if step_actions[identity] not in actions or checks.get(identity) != result:
+            raise RuntimeError("Invalid project step diagnostic")
+        messages[identity] = message
     return messages
 
 
@@ -95,8 +127,8 @@ class OrangeHRMWorker:
             stderr=asyncio.subprocess.DEVNULL, env=env, limit=8192 + MAX_AUTOMATIC_BASE64 if capture else 8192)
         try:
             browser = payload["browser"]
-            sign_in_steps = {f"step:{index}" for index, step in enumerate(payload["plan"]["steps"])
-                             if step["action"]["kind"] == "sign_in"} if sign_in_details is not None else set()
+            step_actions = {f"step:{index}": step["action"]["kind"]
+                            for index, step in enumerate(payload["plan"]["steps"])} if sign_in_details is not None else {}
             process.stdin.write((json.dumps(payload) + "\n").encode())
             payload.clear()
             await process.stdin.drain()
@@ -137,10 +169,10 @@ class OrangeHRMWorker:
                     if process.returncode:
                         raise RuntimeError("Pilot process ended unexpectedly")
                     if sign_in_details is not None:
-                        sign_in_details.update(sign_in_messages(event.get("step_reasons", {}), checks, sign_in_steps))
+                        sign_in_details.update(project_step_messages(event.get("step_reasons", {}), checks, step_actions))
                     if capture:
                         snapshot = automatic_snapshot(event.get("snapshot"), checks)
-                        if snapshot and snapshot["step"] not in sign_in_steps:
+                        if snapshot and step_actions.get(snapshot["step"]) != "sign_in":
                             failure_evidence.update(snapshot)
                     return checks, event["cleanup"]
             finally:

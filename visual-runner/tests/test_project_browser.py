@@ -5,13 +5,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browserstack_tunnel import BrowserStackTunnel
 from project_browser import ACTION_LIBRARY, ELEMENT_KEY, EXTENDED_ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, hold_local_browser, main
 from project_table import observe_table
-from project_dropdown import choose, resolve, selected
+from project_dropdown import DropdownStepError, choose, resolve, selected
 
 
 class ControlledBrowser:
@@ -34,7 +34,7 @@ class ControlledBrowser:
 
 class ProjectBrowserTests(unittest.TestCase):
     def test_labeled_custom_dropdown_scopes_and_verifies_selection(self):
-        state = {"open": False, "value": "-- Select --"}
+        state = {"open": False, "value": "-- Select --", "enable_checks": 0}
         actions = []
         label = "label"
         control = "trigger"
@@ -46,6 +46,9 @@ class ProjectBrowserTests(unittest.TestCase):
                 return "https://qa.example.com"
             if method == "GET":
                 item, endpoint = path.split("/", 2)[1:]
+                if endpoint == "enabled" and item == control:
+                    state["enable_checks"] += 1
+                    return state["enable_checks"] > 1
                 if endpoint in {"displayed", "enabled"}:
                     return True
                 if endpoint == "text":
@@ -81,6 +84,60 @@ class ProjectBrowserTests(unittest.TestCase):
             self.assertTrue(choose(case, "User Role", "ESS"))
             self.assertTrue(choose(case, "User Role", "ESS"))
         self.assertEqual(actions, ["element/trigger/click", "element/ess/click"])
+        self.assertGreaterEqual(state["enable_checks"], 2)
+
+    def test_click_waits_for_search_to_be_enabled_and_submits_once(self):
+        browser = ControlledBrowser("System Users")
+        step = {"action": {"kind": "click", "value": "Search"},
+                "check": {"kind": "heading", "value": "System Users"}}
+        payload = {"url": "https://qa.example.com", "host": "qa.example.com",
+                   "plan": {"steps": [None, step], "action_library": ACTION_LIBRARY}}
+        case = BrowserCase(browser, payload, {}, {})
+        browser.location = payload["url"]
+        original_command = browser.command
+
+        def search_command(method, path, body=None):
+            if (method, path) == ("POST", "element/search/click"):
+                return None
+            return original_command(method, path, body)
+
+        with (patch.object(case, "named", return_value="element/search"),
+              patch.object(case, "enabled", side_effect=[False, True]) as enabled,
+              patch.object(case, "check", return_value="passed"),
+              patch.object(browser, "command", side_effect=search_command) as command):
+            case.step(1)
+        self.assertEqual(enabled.call_count, 2)
+        self.assertEqual(command.call_args_list.count(call("POST", "element/search/click", {})), 1)
+        self.assertEqual(case.outcomes, {"step:1": "passed"})
+
+    def test_control_timeout_fails_only_when_the_target_is_confirmed_disabled(self):
+        browser = ControlledBrowser("System Users")
+        browser.location = "https://qa.example.com"
+        step = {"action": {"kind": "click", "value": "Search"}}
+        payload = {"url": browser.location, "host": "qa.example.com", "plan": {"steps": [None, step]},
+                   "project_step_diagnostics": True}
+        for target, outcome, reason in (("element/search", "failed", "control_disabled"),
+                                        (None, "blocked", "click_target_unavailable")):
+            case = BrowserCase(browser, payload, {}, {})
+            with (patch("project_browser.until", return_value=None),
+                  patch.object(case, "named", return_value=target),
+                  patch.object(case, "enabled", return_value=False),
+                  self.assertRaises(RuntimeError)):
+                case.step(1)
+            self.assertEqual(case.outcomes, {"step:1": outcome})
+            self.assertEqual(case.step_reasons, {"step:1": reason})
+        self.assertNotIn(("POST", "element/search/click"), browser.commands)
+
+    def test_dropdown_diagnostics_distinguish_disabled_controls_and_missing_targets(self):
+        case = BrowserCase(ControlledBrowser("System Users"), {"url": "https://qa.example.com",
+                           "host": "qa.example.com"}, {}, {})
+        for target, reason in ((("element/role", False, None), "control_disabled"),
+                               (None, "dropdown_target_unavailable")):
+            with (patch("project_dropdown.until", return_value=None),
+                  patch("project_dropdown.resolve", return_value=target),
+                  patch.object(case, "enabled", return_value=False),
+                  self.assertRaisesRegex(DropdownStepError, reason)):
+                choose(case, "User Role", "ESS")
 
     def test_table_column_check_distinguishes_ambiguity_mismatch_and_empty_table(self):
         rows = ["header", "row1", "row2"]
@@ -225,7 +282,8 @@ class ProjectBrowserTests(unittest.TestCase):
                 replies = [location, "Orders", [], {"width": 90, "height": 30}, "image", location, "Orders", []]
                 with (patch.object(browser, "command", side_effect=replies) as command,
                       patch.object(BrowserCase, "named", return_value="element/heading")):
-                    self.assertEqual(failure_snapshot(browser, payload, {"step:0": "passed", "step:1": "failed"}),
+                    self.assertEqual(failure_snapshot(browser, payload, {"step:0": "passed", "step:1": "failed"},
+                                                      {"step:1": "control_disabled"}),
                                      {"step": "step:1", "png": "image"})
                     command.assert_any_call("GET", "element/heading/screenshot")
                     self.assertNotIn(("GET", "screenshot"), [call.args for call in command.call_args_list])

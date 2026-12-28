@@ -24,6 +24,11 @@ from app.workers.orangehrm_automation_worker import OrangeHRMWorker
 RUNNER = Path(__file__).resolve().parents[3] / "visual-runner" / "project_browser.py"
 
 
+class ActionLibraryUnavailable(HTTPException):
+    def __init__(self):
+        super().__init__(409, "The automation action library is disabled on the worker.")
+
+
 def check_ids(plan):
     return {f"{prefix}:{index}" for prefix, name in (("step", "steps"), ("assertion", "assertions"))
             for index in range(len(plan[name]))}
@@ -55,11 +60,12 @@ async def private_payload(db, row, case, *, external_worker=False):
         raise HTTPException(409, "The browser is unavailable for this environment.")
     action_library = case["plan"].get("action_library")
     if action_library and not settings.features.project_action_library:
-        raise HTTPException(409, "The portable action library is disabled.")
+        raise ActionLibraryUnavailable()
     plan, issues = compile_case(version["case"], url, host, manifest["credential_role"], action_library=action_library)
     if issues or plan != case["plan"]:
         raise HTTPException(409, "Review the case before running automation.")
     payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": "local" if browser == "device" else browser}
+    payload["project_step_diagnostics"] = True
     payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
     if any(step["action"]["kind"] == "sign_in" for step in plan["steps"]):
         role = manifest["credential_role"]
@@ -213,6 +219,8 @@ class ProjectExecutionWorker:
         except Stopped:
             interrupted = True
             reason = "Run stopped. Browser actions are never replayed."
+        except ActionLibraryUnavailable as error:
+            reason = error.detail
         except HTTPException:
             reason = "The approved case, environment, access, or browser configuration changed."
         except TimeoutError:

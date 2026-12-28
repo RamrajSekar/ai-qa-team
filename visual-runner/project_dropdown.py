@@ -12,6 +12,10 @@ OXD_TRIGGER = ".oxd-select-text"
 OPTIONS = "[role='option']"
 
 
+class DropdownStepError(RuntimeError):
+    pass
+
+
 def matches(case, path, using, selector, label=None, *, accessible=False):
     elements = case.browser.command("POST", path, {"using": using, "value": selector})
     if len(elements) > 80:
@@ -82,25 +86,30 @@ def popup_option(case, dropdown, value):
 
 
 def choose(case, label, value):
-    dropdown = until(lambda: resolve(case, label))
+    def actionable_dropdown():
+        candidate = resolve(case, label)
+        return candidate if candidate and case.enabled(candidate[0]) else None
+
+    dropdown = until(actionable_dropdown)
     if not dropdown:
-        return False
+        candidate = resolve(case, label)
+        if candidate and not case.enabled(candidate[0]):
+            raise DropdownStepError("control_disabled")
+        raise DropdownStepError("dropdown_target_unavailable")
     control, native, _ = dropdown
-    if not case.enabled(control):
-        return False
     if selected(case, dropdown, label, value) is True:
         return True
     if not native:
         lists = popup_lists(case, dropdown)
         expanded = case.browser.command("GET", f"{control}/attribute/aria-expanded")
         if (lists is None and expanded != "false") or (lists and len(lists) != 1):
-            return False
+            raise DropdownStepError("dropdown_option_unavailable")
         case.origin_check()
         if not lists and expanded != "true":
             case.browser.command("POST", f"{control}/click", {})
     option = until(lambda: case.option(label, value) if native else popup_option(case, dropdown, value))
     if not option or not case.enabled(option):
-        return False
+        raise DropdownStepError("dropdown_option_unavailable")
     case.origin_check()
     case.browser.command("POST", f"{option}/click", {})
 
@@ -109,4 +118,8 @@ def choose(case, label, value):
         current = resolve(case, label)
         return current and selected(case, current, label, value)
 
-    return bool(until(observed))
+    if until(observed):
+        return True
+    if observed() is False:
+        raise DropdownStepError("dropdown_selection_not_observed")
+    raise DropdownStepError("dropdown_observation_unavailable")
