@@ -124,7 +124,7 @@ export default function CreateManualExecution({ projectId, cases, onClose, autom
         return <li key={item.testcase_id}><div className="flex flex-wrap items-center gap-2">
           <strong>{item.title}</strong>
           {check && <DesignBadge tone={check.issues.length ? "warning" : "positive"}>{check.issues.length ? "Needs attention" : "Ready for automation"}</DesignBadge>}
-          {!!check?.issues.length && <Link className="design-source-link" href={reviewHref(item.testcase_id, Boolean(approval?.issues.length))}>Review test design</Link>}
+          {!!check?.issues.length && <Link className="design-source-link" href={reviewHref(item.testcase_id, Boolean(approval?.issues.length))} onNavigate={onClose}>Review test design</Link>}
           {!!approval?.issues.length && <button type="button" className="workspace-button" disabled={busy || locked}
             onClick={() => { setExcluded(previous => [...previous, item.testcase_id]); setReadiness(undefined); setError(""); }}>Remove from execution</button>}
         </div>{!!check?.issues.length && <ul className="list-disc pl-5">{check.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}</li>;

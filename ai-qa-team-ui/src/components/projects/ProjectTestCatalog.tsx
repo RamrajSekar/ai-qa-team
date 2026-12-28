@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { apiFetch } from "@/utils/api";
 import type { Scenario } from "@/types/scenario";
 import { useProjects } from "@/hooks/useProjects";
@@ -108,7 +108,13 @@ function ExecutionHistory({ label, dateLabel, result, empty, executionLink, test
 }
 
 export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "testcases" }) {
+  return <Suspense fallback={<DesignState title="Loading test design…" />}><Catalog kind={kind} /></Suspense>;
+}
+
+function Catalog({ kind }: { kind: "scenarios" | "testcases" }) {
   const { projectId } = useParams<{ projectId: string }>();
+  const router = useRouter();
+  const params = useSearchParams();
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [cases, setCases] = useState<CatalogCase[]>([]);
   const { user } = useAuth();
@@ -180,11 +186,11 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
   const openedReview=useRef("");
   useEffect(()=>{
     if(loading)return;
-    const params = new URL(window.location.href).searchParams;
     const edit = kind === "testcases" ? params.get("edit") : null;
     if (edit && !user?.email) return;
     const identity = edit || params.get("review");
-    if(!identity||!/^[-A-Za-z0-9_]{1,80}$/.test(identity))return;
+    if (!identity) { openedReview.current = ""; return; }
+    if (!/^[-A-Za-z0-9_]{1,80}$/.test(identity)) return;
     const key=`${projectId}:${kind}:${identity}:${edit ? "edit" : "review"}`;
     if(openedReview.current===key)return;
     const controller=new AbortController();
@@ -198,6 +204,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
           if (kind === "scenarios") setSelected(response.data);
           else if (edit && !response.data.archived_at && response.data.created_by === user?.email) setEditingCase(response.data);
           else {
+            setCreatingExecution(false);
             setExecutionReview(params.get("automation") === "1");
             setReviewCase(response.data);
           }
@@ -205,7 +212,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       }catch{if(!controller.signal.aborted)setActionError("Review item is unavailable in this project.");}
     })();
     return()=>controller.abort();
-  },[loading,projectId,kind,scenarios,cases,user?.email]);
+  },[loading,projectId,kind,scenarios,cases,user?.email,params]);
 
   async function removeRecord(id: string) {
     setDeleting(true);
@@ -248,6 +255,15 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
   const caseStatuses = Array.from(new Set(cases.map(item => designStatus(item)).filter(Boolean)));
   const visibleCount = kind === "scenarios" ? visibleScenarios.length : visibleCases.length;
   const projectPath = `/projects/${encodeURIComponent(projectId)}`;
+  function closeTestReview() {
+    if (params.get("review") === reviewCase?.testcase_id) {
+      const next = new URLSearchParams(params);
+      for (const key of ["review", "automation", "environment", "credential_role"]) next.delete(key);
+      router.replace(`${projectPath}/testcases${next.size ? `?${next}` : ""}`, { scroll: false });
+    }
+    setReviewCase(null);
+    setExecutionReview(false);
+  }
   return (
     <div className="design-page catalog-page">
       <div className="workspace-page-header">
@@ -323,7 +339,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
       {creatingExecution && <CreateManualExecution projectId={projectId} cases={selectedCases}
         automationEnabled={canApprove && enabled("project_automation")} onClose={() => setCreatingExecution(false)} />}
       {reviewCase && <WorkspaceDialog open visibleHeader title={`Review test case: ${reviewCase.title}`} heading={reviewCase.title}
-        description={`${reviewCase.testcase_id} · ${reviewCase.archived_at ? "Archived" : "Test design"}`} onClose={() => { setReviewCase(null); setExecutionReview(false); void loadSummaries(cases); }} className="workspace-dialog-wide">
+        description={`${reviewCase.testcase_id} · ${reviewCase.archived_at ? "Archived" : "Test design"}`} onClose={() => { closeTestReview(); void loadSummaries(cases); }} className="workspace-dialog-wide">
         <div className="design-page">{(reviewCase.description || reviewCase.purpose) && <p>{reviewCase.description || reviewCase.purpose}</p>}
           {reviewCase.automation_generation_check && <details open={reviewCase.automation_generation_check.status === "needs_manual"}>
             <summary>Generated draft automation check</summary>
@@ -343,8 +359,7 @@ export default function ProjectTestCatalog({ kind }: { kind: "scenarios" | "test
             <p>Assertions: {reviewCase.assertions?.join("; ")}</p>
           </details>}
           {(manualEnabled || enabled("product_knowledge", "story_analysis")) && <TestDesignReview key={`${reviewCase.testcase_id}:${reviewCase.updated_at || ""}`} testcase={reviewCase} projectId={projectId} canApprove={canApprove} executionReview={executionReview} onApproved={() => {
-            setReviewCase(null);
-            setExecutionReview(false);
+            closeTestReview();
             setApprovalMessage("Test case approved.");
             setCases(rows => rows.map(row => row.testcase_id === reviewCase.testcase_id ? { ...row, status: "approved" } : row));
             void load();

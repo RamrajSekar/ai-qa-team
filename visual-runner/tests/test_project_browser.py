@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browserstack_tunnel import BrowserStackTunnel
 from project_browser import ACTION_LIBRARY, ELEMENT_KEY, EXTENDED_ACTION_LIBRARY, BrowserCase, DASHBOARD, LOGIN, ProjectHostedChrome, SIGN_IN_CHECK_SECONDS, SignInSubmitUnconfirmed, execute, failure_snapshot, hold_local_browser, main
 from project_table import observe_table
+from project_dropdown import choose, resolve, selected
 
 
 class ControlledBrowser:
@@ -32,6 +33,55 @@ class ControlledBrowser:
 
 
 class ProjectBrowserTests(unittest.TestCase):
+    def test_labeled_custom_dropdown_scopes_and_verifies_selection(self):
+        state = {"open": False, "value": "-- Select --"}
+        actions = []
+        label = "label"
+        control = "trigger"
+        browser = ControlledBrowser("Orders")
+        case = BrowserCase(browser, {"url": "https://qa.example.com", "host": "qa.example.com"}, {}, {})
+
+        def command(method, path, body=None):
+            if path == "url":
+                return "https://qa.example.com"
+            if method == "GET":
+                item, endpoint = path.split("/", 2)[1:]
+                if endpoint in {"displayed", "enabled"}:
+                    return True
+                if endpoint == "text":
+                    return {label: "User Role", control: state["value"], "ess": "ESS", "admin": "Admin"}[item]
+                if endpoint == "name":
+                    return "div"
+                return None
+            if path.endswith("/click"):
+                actions.append(path)
+                if path == "element/trigger/click":
+                    state["open"] = True
+                elif path == "element/ess/click":
+                    state.update(open=False, value="ESS")
+                else:
+                    self.fail(f"Unexpected option clicked: {path}")
+                return None
+            selector = body["value"]
+            if path == "elements":
+                ids = [label] if selector == "label" else []
+            elif path == "element/label/elements":
+                ids = ["group"]
+            elif path == "element/group/elements":
+                ids = [control] if selector == ".oxd-select-text" else ["listbox"] if state["open"] else []
+            elif path == "element/listbox/elements":
+                ids = ["admin", "ess"]
+            else:
+                self.fail(f"Unexpected WebDriver command: {path}")
+            return [{ELEMENT_KEY: item} for item in ids]
+
+        with patch.object(browser, "command", side_effect=command):
+            dropdown = resolve(case, "User Role")
+            self.assertFalse(selected(case, dropdown, "User Role", "ESS"))
+            self.assertTrue(choose(case, "User Role", "ESS"))
+            self.assertTrue(choose(case, "User Role", "ESS"))
+        self.assertEqual(actions, ["element/trigger/click", "element/ess/click"])
+
     def test_table_column_check_distinguishes_ambiguity_mismatch_and_empty_table(self):
         rows = ["header", "row1", "row2"]
         cells = {"header": ["name", "role"], "row1": ["sample", "ess1"], "row2": ["sample2", "ess2"]}

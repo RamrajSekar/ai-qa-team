@@ -43,6 +43,8 @@ def test_case_instructions():
         "Preserve verbatim steps mapped to an approved business flow. Leave cleanup empty unless the approved inputs require cleanup. "
         "Put a table or page check in the expected result of the action that should produce it. Keep unsupported steps or essential cleanup in natural language for "
         "manual review rather than dropping coverage or claiming readiness. Use the same check wording for additional assertions where supported. "
+        "When there is no distinct approved assertion, repeat the exact expected check from the relevant step in assertions. "
+        "Do not add a free-form restatement of that check. "
         "Automation readiness and human approval are confirmed separately.\n"
         + supported_wording(portable=portable)
         + ((
@@ -51,8 +53,10 @@ def test_case_instructions():
             "Use an exact column heading and expected cell text for filtered results. A matching count alone cannot verify filtering or reset. "
             "Only use a numeric row count when fixed by the approved inputs. Keep dynamic totals, unseen pages and other unsupported expectations for manual review. "
             "Write setup in order: open the saved environment, verify the initial page, sign in when required, verify the post-sign-in view, "
-            "and navigate to the feature before interacting. For a Reset test, first set a filter and verify that it took effect. "
-            "Keep one independently verifiable result per step; use additional checks only for distinct approved expectations. "
+            "and navigate to the feature before interacting. Never expect a login form after successful sign-in. "
+            "For a dropdown use Choose \"<exact option>\" from dropdown \"<exact field label>\" and its matching selection check. "
+            "Keep the option and field label separate. Use the native wording only when a native select is established. "
+            "For a Reset test, first set a filter and verify that it took effect. Keep one independently verifiable result per step. "
             "For an iframe, use its approved accessible name or title, check content inside it and return to the main document before "
             "navigating or switching windows. For a separate popup window, open it through the approved action first, then switch using "
             "its approved same-site path. Check content there before returning or closing it. Use ordinary controls and checks for an "

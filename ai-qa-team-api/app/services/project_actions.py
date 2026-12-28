@@ -5,6 +5,8 @@ import re
 
 VERSION = "project-actions-v2"
 EXTENDED_VERSION = "project-actions-v3"
+DROPDOWN_VERSION = "project-actions-v4"
+PORTABLE_VERSIONS = {VERSION, EXTENDED_VERSION, DROPDOWN_VERSION}
 MAX_TABLE_ROWS = 50
 KEY_NAMES = ("Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")
 KEYS = {name.lower() for name in KEY_NAMES}
@@ -87,12 +89,48 @@ CONTEXT_CHECKS = (
     Phrase("popup_open", r"A single popup window is open", "A single popup window is open"),
 )
 
+DROPDOWN_ACTIONS = (
+    Phrase("choose_dropdown_option", rf'Choose {VALUE} from dropdown {TARGET}',
+           'Choose "<exact option>" from dropdown "<exact field label>"'),
+)
+DROPDOWN_CHECKS = (
+    Phrase("dropdown_option_selected", rf'Option {VALUE} is selected in dropdown {TARGET}',
+           'Option "<exact option>" is selected in dropdown "<exact field label>"'),
+)
+
+DROPDOWN_ASSIGNMENT = re.compile(
+    r'Select (?P<quote>")?(?P<field>[^"=\r\n]+?)\s*=\s*(?P<option>[^"=\r\n]+?)(?(quote)") '
+    r'in (?:the )?"(?P<label>[^"\r\n]+)" dropdown',
+    re.IGNORECASE,
+)
+
+
+def dropdown_action_alias(text):
+    text = text.strip().rstrip(".")
+    selection = re.fullmatch(rf"Select {VALUE} in (?:the )?{TARGET} dropdown", text, re.IGNORECASE)
+    if selection:
+        return f'Choose "{selection["value"]}" from dropdown "{selection["target"]}"'
+    assignment = DROPDOWN_ASSIGNMENT.fullmatch(text)
+    if assignment and assignment["field"].strip() == assignment["label"]:
+        return f'Choose "{assignment["option"].strip()}" from dropdown "{assignment["label"]}"'
+    return None
+
+
+def dropdown_check_alias(text):
+    result = re.fullmatch(rf"Option {VALUE} is selected in (?:the )?{TARGET} dropdown",
+                          text.strip().rstrip("."), re.IGNORECASE)
+    return f'Option "{result["value"]}" is selected in dropdown "{result["target"]}"' if result else None
+
 
 def portable_actions(version):
+    if version == DROPDOWN_VERSION:
+        return (*PORTABLE_ACTIONS, *CONTEXT_ACTIONS, *DROPDOWN_ACTIONS)
     return (*PORTABLE_ACTIONS, *CONTEXT_ACTIONS) if version == EXTENDED_VERSION else PORTABLE_ACTIONS
 
 
 def portable_checks(version):
+    if version == DROPDOWN_VERSION:
+        return (*PORTABLE_CHECKS, *TABLE_CHECKS, *CONTEXT_CHECKS, *DROPDOWN_CHECKS)
     return (*PORTABLE_CHECKS, *TABLE_CHECKS, *CONTEXT_CHECKS) if version == EXTENDED_VERSION else PORTABLE_CHECKS
 
 
@@ -101,6 +139,11 @@ def requires_extended_library(rule):
         return False
     return (any(rule["kind"] == phrase.kind for phrase in (*TABLE_CHECKS, *CONTEXT_ACTIONS, *CONTEXT_CHECKS))
             or (rule["kind"] == "wait_until" and requires_extended_library(rule["condition"])))
+
+
+def requires_dropdown_library(rule):
+    return bool(rule and (rule["kind"] in {"choose_dropdown_option", "dropdown_option_selected"}
+                          or (rule["kind"] == "wait_until" and requires_dropdown_library(rule["condition"]))))
 
 
 def relative_view(value):
@@ -153,6 +196,7 @@ def supported_wording(*, portable):
     sections = [("Actions", BASE_ACTIONS), ("Expected results and checks", BASE_CHECKS)]
     if portable:
         sections.extend((("Additional actions", PORTABLE_ACTIONS), ("Portable checks", PORTABLE_CHECKS),
-                         ("Table checks", TABLE_CHECKS), ("Iframes and popup windows", (*CONTEXT_ACTIONS, *CONTEXT_CHECKS))))
+                         ("Table checks", TABLE_CHECKS), ("Iframes and popup windows", (*CONTEXT_ACTIONS, *CONTEXT_CHECKS)),
+                         ("Labeled dropdowns", (*DROPDOWN_ACTIONS, *DROPDOWN_CHECKS))))
     return "\n".join(f"{title}:\n" + "\n".join(f"- {phrase.wording}" for phrase in phrases if phrase.wording)
                      for title, phrases in sections)
