@@ -3,6 +3,7 @@ import asyncio
 import argparse
 from datetime import datetime, timedelta, timezone
 import hmac
+import logging
 import re
 from pathlib import Path
 from uuid import uuid4
@@ -22,6 +23,7 @@ from app.workers.orangehrm_automation_worker import OrangeHRMWorker
 
 
 RUNNER = Path(__file__).resolve().parents[3] / "visual-runner" / "project_browser.py"
+logger = logging.getLogger(__name__)
 
 
 class ActionLibraryUnavailable(HTTPException):
@@ -66,6 +68,7 @@ async def private_payload(db, row, case, *, external_worker=False):
         raise HTTPException(409, "Review the case before running automation.")
     payload = {"operation": POLICY, "host": host, "url": url, "plan": plan, "browser": "local" if browser == "device" else browser}
     payload["project_step_diagnostics"] = True
+    payload["sign_in_timeout_verdict"] = True
     payload["capture_failure_snapshot"] = saved.get("capture_failure_snapshot") is True
     if any(step["action"]["kind"] == "sign_in" for step in plan["steps"]):
         role = manifest["credential_role"]
@@ -163,6 +166,7 @@ class ProjectExecutionWorker:
         remote = None
         interrupted = False
         holding_started = False
+        plan = None
 
         async def checkpoint():
             require_available()
@@ -184,11 +188,14 @@ class ProjectExecutionWorker:
                 return_document=ReturnDocument.AFTER)
             if not active:
                 return False
+            testcase = active["manifest"]["cases"][index]["testcase_id"]
+            logger.info("Execution %s | %s | started", row["execution_id"], testcase)
             payload = await private_payload(self.db, active, active["manifest"]["cases"][index])
             if any(case["verdict"] is None for case in active["case_runs"][index + 1:]):
                 payload.pop("keep_browser_open_seconds", None)
             hold_seconds = payload.get("keep_browser_open_seconds", 0)
-            keys = check_ids(payload["plan"])
+            plan = payload["plan"]
+            keys = check_ids(plan)
             held = await self.slots.update_one({**lease, "expires_at": {"$gt": utcnow()}},
                 {"$set": {"expires_at": datetime(9999, 1, 1, tzinfo=timezone.utc)}})
             if not held.matched_count:
@@ -250,15 +257,28 @@ class ProjectExecutionWorker:
                 if not cleanup or interrupted:
                     cases = pending_outcomes(cases, "needs_review", "Execution stopped before this case started.")
                 next_state = "queued" if any(case["verdict"] is None for case in cases) else "completed"
-                await self.rows.update_one({**fence, "lifecycle": "running"},
+                completed = await self.rows.update_one({**fence, "lifecycle": "running"},
                     {"$set": {"lifecycle": next_state, "case_runs": cases, "browser_hold": None}})
                 cancelled = list(active["case_runs"])
                 cancelled[index] = {**{key: value for key, value in cases[index].items() if key != "automatic_snapshot"},
                                     "verdict": "cancelled"}
-                await self.rows.update_one({**fence, "lifecycle": "cancelling"}, {"$set": {
+                cancelled_update = await self.rows.update_one({**fence, "lifecycle": "cancelling"}, {"$set": {
                     "lifecycle": "cancelled", "browser_hold": None,
                     "case_runs": pending_outcomes(cancelled, "cancelled", "Execution cancelled."),
                 }})
+                if completed.matched_count or cancelled_update.matched_count:
+                    for step_index, step in enumerate(plan["steps"] if plan else []):
+                        identity = f"step:{step_index}"
+                        logger.info("Execution %s | %s | step %d %s | %s%s", row["execution_id"], testcase,
+                                    step_index + 1, step["action"]["kind"], checks.get(identity, "not_run"),
+                                    f" | {step_reasons[identity]}" if identity in step_reasons else "")
+                    for assertion_index in range(len(plan["assertions"]) if plan else 0):
+                        identity = f"assertion:{assertion_index}"
+                        logger.info("Execution %s | %s | additional check %d | %s", row["execution_id"], testcase,
+                                    assertion_index + 1, checks.get(identity, "not_run"))
+                    logger.info("Execution %s | %s | %s%s", row["execution_id"], testcase,
+                                "cancelled" if cancelled_update.matched_count else verdict,
+                                f" | {reason}" if reason else "")
             if cleanup:
                 await self.slots.delete_one(lease)
         return active is not None
@@ -278,6 +298,11 @@ async def main(reconcile_remote=None):
 
 
 if __name__ == "__main__":
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
     parser = argparse.ArgumentParser()
     parser.add_argument("--reconcile-remote", help="Confirm cleanup of a stopped BrowserStack session")
     args = parser.parse_args()

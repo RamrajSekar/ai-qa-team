@@ -8,6 +8,7 @@ from app.config import settings
 from app.models.test_design_review import ReviewedTestCase, TestDesignDraft
 from app.routes.approved_visual_runs import actor_id, require_development
 from app.services.automation_preview import LOGIN_URL, orangehrm_preview
+from app.services.generated_case_readiness import step_replacements
 from app.services.orangehrm_automation import OrangeHRMRuns, RunSelection
 from app.services.test_design_review import TestDesignReview
 from app.services.project_actions import supported_wording
@@ -56,9 +57,13 @@ async def draft_readiness(project_id: str, testcase_id: CaseId, payload: DraftRe
                  if item.get("role") == payload.credential_role
                  and item.get("password_configured") and item.get("credential_id")), None)
     url = environment.get("base_url") or ""
-    _, issues = compile_case(payload.case.model_dump(), url, target_host(url), role,
-                             action_library=enabled_action_library())
-    return {"issues": issues}
+    draft = payload.case.model_dump()
+    action_library = enabled_action_library()
+    plan, issues = compile_case(draft, url, target_host(url), role, action_library=action_library)
+    result = {"issues": issues}
+    if issues:
+        result["replacements"] = step_replacements(draft, plan, issues, action_library=action_library)
+    return result
 
 
 @router.post("/cases/{testcase_id}", status_code=201)

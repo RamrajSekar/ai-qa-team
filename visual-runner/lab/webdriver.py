@@ -17,6 +17,10 @@ PAGE_LOAD_MILLISECONDS = 10000
 NAVIGATION_READ_SECONDS = PAGE_LOAD_MILLISECONDS / 1000 + 2  # Allow the driver's timeout response.
 
 
+class StaleElementReference(RuntimeError):
+    pass
+
+
 class DirectWebDriver:
     def __init__(self, chrome: str, driver: str, sample_url: str, headed: bool, workspace: Path, check, diagnostic=None, telemetry=None, tree_factory=WindowsProcessTree, *, verbose=True, maximize_window=False):
         self.check, self.sample_url = check, sample_url
@@ -113,6 +117,8 @@ class DirectWebDriver:
         response = self.client.request(method, path, json=payload, timeout=timeout)
         value = response.json().get('value')
         if response.status_code >= 400 or isinstance(value, dict) and value.get('error'):
+            if isinstance(value, dict) and value.get('error') == 'stale element reference':
+                raise StaleElementReference('WEBDRIVER_STALE_ELEMENT')
             message = str(value.get('message', '')).lower() if isinstance(value, dict) else ''
             reason = next((label for needle, label in (
                 ('chrome instance exited', 'browser_exited'), ('chrome failed to start', 'browser_exited'),

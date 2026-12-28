@@ -24,6 +24,13 @@ interface ReviewState {
   current_context: { design_basis?: string; target_release?: string; criteria_basis?: string; story_snapshot: { acceptance_criteria: string }; knowledge_version_id: string | null; story_analysis_id: string | null; source_digest: string; source_context_changed: boolean } | null;
   approved_expected_rules: { claim_id: string; statement: string }[]; versions: Version[];
 }
+type StepReplacement = {
+  step_index: number;
+  field: "instruction" | "expected";
+  issue: string;
+  suggestion: string | null;
+};
+type DraftReadiness = { issues: string[]; replacements?: StepReplacement[] };
 const clean = (values: string[]) => values.map(item => item.trim()).filter(Boolean);
 
 type ReviewProps = { testcase: CatalogCase; projectId: string; canApprove: boolean; executionReview?: boolean; onApproved?: () => void };
@@ -98,7 +105,8 @@ export default function TestDesignReview({ testcase, projectId, canApprove, exec
   const [approvalId, setApprovalId] = useState<string | null>(null);
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [message, setMessage] = useState("");
-  const [readiness, setReadiness] = useState<string[]>();
+  const [readiness, setReadiness] = useState<DraftReadiness>();
+  const [replacementEdits, setReplacementEdits] = useState<Record<string, string>>({});
   const [showExecutionFields, setShowExecutionFields] = useState(Boolean(executionReview));
   const [executionTarget, setExecutionTarget] = useState(() => {
     if (!executionReview || typeof window === "undefined") return emptyEnvironmentSelection;
@@ -173,10 +181,32 @@ export default function TestDesignReview({ testcase, projectId, canApprove, exec
     && (version.parent_version_id ?? null) === state.active_version_id);
   const candidate = drafts?.find(version => version.version_id === approvalId) || drafts?.[0];
 
-  function draftContent() {
-    return { ...design, preconditions: clean(design.preconditions), assertions,
-      cleanup: clean(design.cleanup), acceptance_criteria_refs: clean(design.acceptance_criteria_refs), rule_references: clean(design.rule_references),
-      public_data: Object.entries(design.public_data).map(([name, value]) => ({ name, value })) };
+  function draftContent(current = design) {
+    return { ...current, preconditions: clean(current.preconditions), assertions: clean(current.assertions),
+      cleanup: clean(current.cleanup), acceptance_criteria_refs: clean(current.acceptance_criteria_refs), rule_references: clean(current.rule_references),
+      public_data: Object.entries(current.public_data).map(([name, value]) => ({ name, value })) };
+  }
+  async function checkDraft(current = design) {
+    setReadiness(undefined);
+    setReplacementEdits({});
+    const result: DraftReadiness = await post(`${base}/draft-readiness`, {
+      environment_id: executionTarget.environment_id, credential_role: executionTarget.credential_role, case: draftContent(current),
+    });
+    setReadiness(result);
+  }
+  const replacements = readiness?.replacements || [];
+  const replacementKey = (item: StepReplacement) => `${item.step_index}:${item.field}`;
+  const replacementValue = (item: StepReplacement) => replacementEdits[replacementKey(item)] ?? item.suggestion ?? "";
+  const changes = replacements.filter(item => {
+    const original = design.procedure[item.step_index]?.[item.field];
+    const value = replacementValue(item).trim();
+    return original !== undefined && value && value !== original;
+  });
+  async function replaceAndRecheck() {
+    const procedure = design.procedure.map(step => ({ ...step }));
+    for (const item of changes) procedure[item.step_index][item.field] = replacementValue(item).trim();
+    update({ procedure });
+    await checkDraft({ ...design, procedure });
   }
   async function save() {
     if (blockers.length) throw new Error("Resolve the listed items before saving.");
@@ -234,16 +264,25 @@ export default function TestDesignReview({ testcase, projectId, canApprove, exec
         {showExecutionFields && canApprove && state?.automation_wording && <>
           <ExecutionEnvironmentFields projectId={projectId} value={executionTarget} disabled={busy} showBrowser={false}
             onChange={selection => { setExecutionTarget(selection); setReadiness(undefined); }} />
-          <button type="button" className="workspace-button" disabled={busy || !executionTarget.environment_id || blockers.length > 0} onClick={() => void action(async () => {
-            setReadiness(undefined);
-            const result = await post(`${base}/draft-readiness`, {
-              environment_id: executionTarget.environment_id, credential_role: executionTarget.credential_role, case: draftContent(),
-            });
-            setReadiness(result.issues);
-          })}>Check draft automation readiness</button>
+          <button type="button" className="workspace-button workspace-primary" disabled={busy || !executionTarget.environment_id || blockers.length > 0}
+            onClick={() => void action(() => checkDraft())}>{readiness ? "Recheck draft automation readiness" : "Check draft automation readiness"}</button>
         </>}
-        {readiness && (readiness.length > 0
-          ? <ul className="list-disc pl-5" aria-label="Draft readiness issues">{readiness.map(issue => <li key={issue}>{issue}</li>)}</ul>
+        {readiness && (readiness.issues.length > 0
+          ? <div className="space-y-3" aria-label="Draft readiness issues">
+            {readiness.issues.filter(issue => !replacements.some(item => item.issue === issue)).map(issue => <p key={issue}>{issue}</p>)}
+            {replacements.map(item => <div className="border rounded p-3 space-y-2" key={replacementKey(item)}>
+              <p className="font-semibold">{item.issue}</p>
+              <p>Current wording: {design.procedure[item.step_index]?.[item.field]}</p>
+              <label className="block">{`Replacement for step ${item.step_index + 1} ${item.field === "instruction" ? "action" : "expected result"}`}
+                <textarea aria-label={`Replacement for step ${item.step_index + 1} ${item.field === "instruction" ? "action" : "expected result"}`}
+                  className="border rounded w-full p-2" maxLength={2000} value={replacementValue(item)}
+                  onChange={event => setReplacementEdits(current => ({ ...current, [replacementKey(item)]: event.target.value }))} />
+              </label>
+              {!item.suggestion && <p>Enter supported wording if it preserves the test intent. Otherwise, run this step manually.</p>}
+            </div>)}
+            {!!replacements.length && <button type="button" className="workspace-button workspace-primary" disabled={busy || !changes.length}
+              onClick={() => void action(replaceAndRecheck)}>Apply replacements and recheck</button>}
+          </div>
           : <p role="status">The draft uses supported automation steps and checks. Save and approve it before creating an execution.</p>)}
       </details>
       <fieldset className="space-y-2"><legend className="font-semibold">{state?.current_context?.criteria_basis ? "Requirements covered (optional)" : "Acceptance criteria covered (optional)"}</legend><p>Optionally select relevant approved or provisional requirements.</p>

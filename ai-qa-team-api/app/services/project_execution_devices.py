@@ -13,6 +13,10 @@ from app.services.project_browser_plan import POLICY, require_available
 from app.utils.project_authorization import require_project_admin, user_id
 
 
+DEVICE_LIFETIME = timedelta(days=30)
+RENEWAL_WINDOW = timedelta(days=7)
+
+
 def online(device, now):
     return bool(device and device.get("last_seen") and device["expires_at"].replace(tzinfo=now.tzinfo) > now
                 and device["last_seen"].replace(tzinfo=now.tzinfo) > now - timedelta(seconds=30))
@@ -42,7 +46,7 @@ async def configure(db, project, env_id, user, *, action):
         updated = await db["environments"].update_one({**scope, "execution_device": {"$exists": False}},
             {"$set": {"execution_device": {
                 "id": device_id, "hash": sha256(token.encode()).hexdigest(), "owner": owner,
-                "expires_at": utcnow() + timedelta(days=30),
+                "expires_at": utcnow() + DEVICE_LIFETIME,
             }}})
         if not updated.matched_count:
             raise HTTPException(409, "Revoke the existing device before pairing another.")
@@ -67,10 +71,18 @@ async def authenticate(db, project, env_id, authorization):
     env = await db["environments"].find_one(scope, {"execution_device": 1})
     if not env or not hmac.compare_digest(env["execution_device"]["hash"], sha256(secret.encode()).hexdigest()):
         raise HTTPException(401, "Invalid device identity.")
-    updated = await db["environments"].update_one(scope, {"$set": {"execution_device.last_seen": now}})
+    device = env["execution_device"]
+    fields = {"execution_device.last_seen": now}
+    if device["expires_at"].replace(tzinfo=now.tzinfo) <= now + RENEWAL_WINDOW:
+        owner = await db["project_memberships"].find_one(
+            {"project_id": project, "user_id": device["owner"], "role": "ADMIN", "status": "ACTIVE"}, {"_id": 1})
+        if not owner:
+            raise HTTPException(403, "A current project administrator must pair this device.")
+        fields["execution_device.expires_at"] = now + DEVICE_LIFETIME
+    updated = await db["environments"].update_one(scope, {"$set": fields})
     if not updated.matched_count:
         raise HTTPException(401, "Invalid device identity.")
-    return env["execution_device"]
+    return device
 
 
 def scope_for(project, env_id, device):
