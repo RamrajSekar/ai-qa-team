@@ -239,6 +239,29 @@ class KnowledgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cases[0]["procedure"][0]["expected"], "Draft saved")
         self.assertEqual(cases[0]["assertions"], ["Draft saved"])
         self.assertNotIn("_id", json.loads(self.usage.execute.call_args.args[3].prompt)["scenario"])
+        self.assertNotIn('Activate "<exact button, link or tab label>"', self.usage.execute.call_args.args[3].system_prompt)
+        self.db["prompt_definitions"].docs.append({
+            "prompt_key": "TEST_DESIGN_V1", "active_version": 2,
+            "versions": [{"version": 2, "status": "ACTIVE", "system_prompt": "Preserve product terminology."}]})
+        design = KnowledgeTestDesign(self.db, self.usage)
+        with (patch.object(settings, "app_env", "test"),
+              patch.object(settings.features, "project_automation", True),
+              patch.object(settings.features, "manual_test_results", True),
+              patch.object(settings.features, "project_action_library", False)):
+            await design.testcases("P1", self.user, scenario, 1)
+            request = self.usage.execute.call_args.args[3]
+            self.assertEqual(request.prompt_version, "2")
+            self.assertIn("Preserve product terminology.", request.system_prompt)
+            self.assertIn("Open the environment URL", request.system_prompt)
+            self.assertNotIn('Activate "<exact button, link or tab label>"', request.system_prompt)
+            settings.features.project_action_library = True
+            cases, _ = await design.testcases("P1", self.user, scenario, 1)
+            request = self.usage.execute.call_args.args[3]
+            self.assertIn('Activate "<exact button, link or tab label>"', request.system_prompt)
+            self.assertIn('Field "<exact field label>" has data "<public data name>"', request.system_prompt)
+            self.assertIn("Preserve verbatim steps mapped to an approved business flow", request.system_prompt)
+            self.assertEqual(cases[0]["procedure"], case["procedure"])
+            self.assertNotIn("approved", cases[0])
         scenario["knowledge_version_id"] = "f" * 32
         with self.assertRaises(HTTPException): await KnowledgeTestDesign(self.db, self.usage).testcases("P1", self.user, scenario, 1)
 

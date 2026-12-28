@@ -17,6 +17,12 @@ Editing a prompt never changes an existing approved knowledge/test snapshot.
 Knowledge extraction already returns clarification questions; a standalone clarification
 or teach-back task has not been implemented.
 
+With project automation enabled, Test Design adds the runner's current supported
+action and check wording to each generation request. The portable forms follow
+the same action-library flag as execution. Active platform prompt versions still
+provide the design guidance. Approved flow steps mapped as evidence stay verbatim,
+and generated cases still require human approval and execution readiness checks.
+
 ## Backend owner configuration
 
 Set the existing `PLATFORM_OWNER_EMAIL=your-platform-account@example.com` in the

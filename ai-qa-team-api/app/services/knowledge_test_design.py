@@ -5,6 +5,8 @@ from app.models.business_flow import normalized
 from app.services.ai.ai_usage_policy import AIOperation
 from app.services.product_knowledge import ProductKnowledge
 from app.services.business_flows import check_steps, sourced_flows
+from app.services.project_actions import supported_wording
+from app.services.project_browser_plan import available as project_automation_available, enabled_action_library
 from app.utils.feature_flags import require_features
 
 
@@ -13,6 +15,34 @@ CRITERIA_REFERENCE_INSTRUCTIONS = (
     "The server expands those IDs to exact approved excerpts. "
     "Cite only criteria that support the draft. Never paraphrase or invent a citation. "
 )
+
+TEST_CASE_INSTRUCTIONS = (
+    CRITERIA_REFERENCE_INSTRUCTIONS + "Match the requested complexity within the approved scenario and requirements. "
+    "Basic covers a focused check; Medium combines relevant conditions; Advanced covers multi-step or edge conditions only when supported. "
+    "Never invent behavior, data constraints or expectations to increase complexity. Return fewer distinct cases when the approved scope is limited. "
+    "When an approved business flow matches the scenario's role, conditions, and outcome, select its ID in business_flow_claim_id. "
+    "Copy the applicable ordered actions and any stated expected results as written. "
+    "Use the approved story and scenario as the authority for expected results. "
+    "If the flow disagrees with them, omit the conflicting flow and flag the gap for review without inventing behavior. "
+    "Map each copied flow step to its test procedure step in business_flow_steps using one-based indices, and cite the flow in rule_references. "
+    "If no flow clearly applies, return null and an empty mapping. Do not force the happy path onto a negative or exception case."
+)
+
+
+def test_case_instructions():
+    if not project_automation_available():
+        return TEST_CASE_INSTRUCTIONS
+    return TEST_CASE_INSTRUCTIONS + (
+        "\nWrite one readable action and one independently observable expected result per test step. "
+        "Use the following enabled automation phrases wherever the approved inputs support them. "
+        "Replace angle-bracket placeholders with grounded values, keep the double quotes, and choose one option where alternatives are shown. "
+        "Use exact labels and observations from the approved inputs. Use public_data names for ordinary field values, and the selected "
+        "environment role for sign-in. Never invent page paths, selectors, labels, credential values, or checks. "
+        "Preserve verbatim steps mapped to an approved business flow. Keep unsupported steps or essential cleanup in natural language for "
+        "manual review rather than dropping coverage or claiming readiness. Use the same check wording for additional assertions where supported. "
+        "Automation readiness and human approval are confirmed separately.\n"
+        + supported_wording(portable=enabled_action_library() is not None)
+    )
 
 
 class KnowledgeTestDesign:
@@ -93,16 +123,7 @@ class KnowledgeTestDesign:
              "approved_context": context, "acceptance_criteria_options": options, "requested_count": count, "complexity": complexity,
              "approved_business_flows": {key: flow.model_dump() for key, flow in flows.items()}}, DesignedTestCases,
             "test_design_v1", story_id=scenario["story_id"], scenario_id=scenario["scenario_id"],
-            task_instructions=CRITERIA_REFERENCE_INSTRUCTIONS + "Match the requested complexity within the approved scenario and requirements. "
-                "Basic covers a focused check; Medium combines relevant conditions; Advanced covers multi-step or edge conditions only when supported. "
-                "Never invent behavior, data constraints or expectations to increase complexity. Return fewer distinct cases when the approved scope is limited. "
-                "When an approved business flow matches the scenario's role, conditions, and outcome, select its ID in business_flow_claim_id. "
-                "Copy the applicable ordered actions and any stated expected results as written. "
-                "Use the approved story and scenario as the authority for expected results. "
-                "If the flow disagrees with them, omit the conflicting flow and flag the gap for review without inventing behavior. "
-                "Map each copied flow step to its test procedure step "
-                "in business_flow_steps using one-based indices, and cite the flow in rule_references. "
-                "If no flow clearly applies, return null and an empty mapping. Do not force the happy path onto a negative or exception case.")
+            task_instructions=test_case_instructions())
         items = result.testcases[:count]
         if len({item.title.strip().lower() for item in items}) != len(items):
             raise HTTPException(502, "AI returned duplicate test cases. No drafts were saved.")

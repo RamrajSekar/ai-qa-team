@@ -1,5 +1,7 @@
 import unittest
+from unittest.mock import patch
 
+from app.services import project_actions
 from app.services.project_actions import VERSION
 from app.services.project_browser_plan import compile_case
 
@@ -58,3 +60,12 @@ class PortableActionsTest(unittest.TestCase):
         self.assertEqual(issues, [])
         self.assertEqual(plan["steps"][0]["action"]["value"], "Taylor")
         self.assertEqual(plan["steps"][0]["check"]["value"], "Taylor")
+
+    def test_new_phrase_definitions_supply_both_compilation_and_prompt_wording(self):
+        example = project_actions.Phrase("activate", rf"Invoke {project_actions.TARGET}", 'Invoke "<exact label>"')
+        with patch.object(project_actions, "PORTABLE_ACTIONS", (*project_actions.PORTABLE_ACTIONS, example)):
+            self.assertNotIn(example.wording, project_actions.supported_wording(portable=False))
+            self.assertIn(example.wording, project_actions.supported_wording(portable=True))
+            plan, issues = self.compile('Invoke "Save"', 'Text "Saved" is visible')
+            self.assertEqual(issues, [])
+            self.assertEqual(plan["steps"][0]["action"], {"kind": "activate", "target": "Save"})
