@@ -83,6 +83,7 @@ test('select mode at creation, change it on the same saved execution, and lock i
  assert.equal(await mode.inputValue(),'manual');
  await mode.selectOption('automated');
  await page.getByLabel('Project environment',{exact:true}).selectOption('E1');
+ assert.equal(await page.getByLabel('Browser',{exact:true}).inputValue(),'');
  await page.getByLabel('Browser',{exact:true}).selectOption('browserstack');
  await page.getByRole('button',{name:'Check automation readiness'}).click();
  await page.getByRole('button',{name:'Create automated execution',exact:true}).click();
@@ -128,7 +129,7 @@ test('Change mode keeps its controls visible and explains unavailable BrowserSta
 });
 
 test('readiness separates ready and manual cases before creating either execution',async t=>{
- const {page,calls}=await fixture(t,{projectAutomation:true,splitReadiness:true});
+ const {page,calls}=await fixture(t,{projectAutomation:true,splitReadiness:true,browserStackDisabled:true});
  await page.goto(base+'/projects/P1/testcases');
  await page.getByLabel('Select TC1',{exact:true}).check();
  await page.getByLabel('Select TC2',{exact:true}).check();
@@ -136,11 +137,24 @@ test('readiness separates ready and manual cases before creating either executio
  await page.getByLabel('Execution title').fill('Split run');
  await page.getByLabel('Release / Cycle details').fill('Cycle 1');
  await page.getByLabel('Mode',{exact:true}).selectOption('automated');
- await page.getByLabel('Project environment',{exact:true}).selectOption('E1');
- await page.getByRole('button',{name:'Check automation readiness'}).click();
+ const readiness = page.getByRole('button',{name:'Check automation readiness'});
+ await page.waitForFunction(()=>document.querySelector('select[aria-label="Project environment"]')?.value==='E1');
+ assert.equal(await page.getByLabel('Browser',{exact:true}).inputValue(),'local');
+ assert.equal(await page.getByLabel('Credential role',{exact:true}).inputValue(),'QA');
+ assert.match(await readiness.getAttribute('class'),/\bworkspace-primary\b/);
+ const role = page.getByLabel('Credential role',{exact:true});
+ assert.equal(await role.locator('option[value=""]').textContent(),'None');
+ await role.selectOption('');
+ await page.getByLabel('Mode',{exact:true}).selectOption('manual');
+ await page.getByLabel('Mode',{exact:true}).selectOption('automated');
+ await role.locator('option').filter({hasText:'QA'}).waitFor({state:'attached'});
+ assert.equal(await role.inputValue(),'');
+ await role.selectOption('QA');
+ await readiness.click();
  await page.getByText('1 ready for automation · 1 needs attention',{exact:true}).waitFor();
  await page.getByText('Step 2: action is unsupported.',{exact:true}).waitFor();
- assert.equal(await page.getByRole('link',{name:'Review or edit case'}).getAttribute('href'),'/projects/P1/testcases?edit=TC2');
+ assert.equal(await page.getByRole('link',{name:'Review test design'}).getAttribute('href'),
+  '/projects/P1/testcases?review=TC2&automation=1&environment=E1&credential_role=QA');
  assert.equal(calls.filter(item=>item.method==='POST' && item.path.endsWith('/executions')).length,0);
  await page.getByRole('button',{name:'Create execution for ready cases'}).click();
  await page.getByRole('link',{name:'Open automated execution'}).waitFor();
