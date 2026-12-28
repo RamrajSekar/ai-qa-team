@@ -54,3 +54,9 @@ class ManualExecutionInput(Contract):
     cases: list[SelectedCase] = Field(min_length=1, max_length=10)
     environment_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
     idempotency_key: RequestKey
+
+
+class CloneExecutionInput(Contract):
+    title: str = Field(min_length=1, max_length=240)
+    release_cycle: str = Field(min_length=1, max_length=2000)
+    idempotency_key: RequestKey

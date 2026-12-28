@@ -20,6 +20,7 @@ export interface AutomatedExecution {
   lifecycle: string;
   can_run?: boolean;
   can_change_mode?: boolean;
+  can_clone?: boolean;
   case_runs: CaseRun[];
   manifest: {
     title: string; release_cycle: string; mode: "automated"; browser: string; browserstack_connection?: "managed" | "own";

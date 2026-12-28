@@ -23,7 +23,8 @@ def subscription_required(resource_type: str):
         if sub.get("billing_scope") == "ACCOUNT" and sub.get("status") != "active":
             raise HTTPException(403, "No active account subscription.")
 
-        if (sub.get("entitlement_version") == 2 and resource_type in ("projects", "stories", "scenarios")
+        if ((resource_type == "scenarios" or
+                (sub.get("entitlement_version") == 2 and resource_type in ("projects", "stories")))
                 and request is not None and request.method in ("GET", "HEAD", "PATCH", "PUT", "DELETE")):
             # Capacity governs creation, never reading/editing/reviewing saved records.
             # Route-level membership and immutable approval checks still apply.

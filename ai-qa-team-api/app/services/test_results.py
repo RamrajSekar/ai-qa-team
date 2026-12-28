@@ -5,7 +5,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
-from app.models.test_result import TestResult
+from app.models.test_result import ManualExecutionInput, TestResult
 from app.services.approved_visual_run import digest
 from app.services.project_browser_plan import available as project_automation_available
 from app.services.test_design_review import TestDesignReview
@@ -110,16 +110,7 @@ class TestResults:
         if existing:
             if existing["request_digest"] != fingerprint: raise HTTPException(409, "This execution save key was used with different content.")
             return {"execution_id": existing["execution_id"]}
-        if not payload.title.strip() or not payload.release_cycle.strip(): raise HTTPException(422, "Enter a title and Release/Cycle details.")
-        if len({item.testcase_id for item in payload.cases}) != len(payload.cases): raise HTTPException(422, "Select each case once.")
-        pinned = []
-        for selected in payload.cases:
-            await self.case_exists(project, selected.testcase_id)
-            version, reason = await self.eligible(project, selected.testcase_id)
-            if not version or version["version_id"] != selected.version_id: raise HTTPException(409, reason or "A selected approval changed. Refresh your selection.")
-            pinned.append({"testcase_id": selected.testcase_id, "specification": self.specification(version)})
-        manifest = {"title": payload.title.strip(), "release_cycle": payload.release_cycle.strip(), "mode": "manual", "adapter": "human-report-v1",
-                    "environment": await self.environment(project, payload.environment_id), "cases": pinned}
+        manifest = await self.prepare_manual_execution(project, payload)
         record = {"_id": key, "execution_id": uuid4().hex, "schema_version": "manual-execution-v1", "project_id": project,
                   "manifest": manifest, "manifest_digest": digest(manifest), "created_by": actor,
                   "created_at": datetime.now(timezone.utc).isoformat(), "request_digest": fingerprint}
@@ -130,9 +121,68 @@ class TestResults:
             record = existing
         return {"execution_id": record["execution_id"]}
 
-    async def execution(self, project, execution_id):
+    async def prepare_manual_execution(self, project, payload):
+        if not payload.title.strip() or not payload.release_cycle.strip(): raise HTTPException(422, "Enter a title and Release/Cycle details.")
+        if len({item.testcase_id for item in payload.cases}) != len(payload.cases): raise HTTPException(422, "Select each case once.")
+        pinned = []
+        for selected in payload.cases:
+            await self.case_exists(project, selected.testcase_id)
+            version, reason = await self.eligible(project, selected.testcase_id)
+            if not version or version["version_id"] != selected.version_id: raise HTTPException(409, reason or "A selected approval changed. Refresh your selection.")
+            pinned.append({"testcase_id": selected.testcase_id, "specification": self.specification(version)})
+        return {"title": payload.title.strip(), "release_cycle": payload.release_cycle.strip(), "mode": "manual", "adapter": "human-report-v1",
+                    "environment": await self.environment(project, payload.environment_id), "cases": pinned}
+
+    async def execution_record(self, project, execution_id):
         execution = await self.db["manual_test_executions"].find_one({"project_id": project, "execution_id": execution_id})
         if not execution: raise HTTPException(404, "Test execution not found in this project.")
+        return execution
+
+    async def clone_execution(self, project, source, actor, payload, *, can_automate):
+        from app.config import settings
+        from app.services.automated_executions import AutomatedExecutionInput, AutomatedExecutions, POLICY
+
+        old = source["manifest"]
+        automated = old.get("mode") == "automated"
+        if automated and not project_automation_available():
+            raise HTTPException(404, "Test execution not found in this project.")
+        if automated and not can_automate:
+            raise HTTPException(403, "Project administrator access required.")
+        rows = self.db["manual_test_executions"]
+        scope = {"_id": digest(["clone-execution-v1", project, source["execution_id"], actor, payload.idempotency_key]),
+                 "project_id": project}
+        fingerprint = digest(payload.model_dump(exclude={"idempotency_key"}))
+        existing = await rows.find_one(scope)
+        if existing:
+            if existing["manifest"]["mode"] == "automated" and not can_automate:
+                raise HTTPException(403, "Project administrator access required.")
+            return AutomatedExecutions.match(existing, fingerprint)
+        fields = {**payload.model_dump(), "environment_id": (old.get("environment") or {}).get("env_id"),
+                  "cases": [{"testcase_id": item["testcase_id"], "version_id": item["specification"]["version_id"]}
+                            for item in old["cases"]]}
+        if automated:
+            manifest, states = await AutomatedExecutions(self.db).prepare(project, AutomatedExecutionInput(
+                **fields, browser=old["browser"], credential_role=old.get("credential_role")))
+            if any(state["verdict"] is not None for state in states):
+                raise HTTPException(409, "A case is no longer ready for automation. Review it before cloning this execution.")
+            mode_fields = {"schema_version": POLICY, "case_runs": states,
+                           "manifest_digest": digest([project, manifest], settings.jwt_secret_key.encode())}
+        else:
+            manifest = await self.prepare_manual_execution(project, ManualExecutionInput(**fields))
+            mode_fields = {"schema_version": "manual-execution-v1", "manifest_digest": digest(manifest)}
+        record = {**scope, **mode_fields, "execution_id": uuid4().hex, "manifest": manifest, "lifecycle": "not_started",
+                  "created_by": actor, "created_at": datetime.now(timezone.utc).isoformat(), "request_digest": fingerprint,
+                  "cloned_from_execution_id": source["execution_id"]}
+        try:
+            await rows.insert_one(record)
+        except DuplicateKeyError:
+            record = await rows.find_one(scope)
+            if record and record["manifest"]["mode"] == "automated" and not can_automate:
+                raise HTTPException(403, "Project administrator access required.") from None
+        return AutomatedExecutions.match(record, fingerprint)
+
+    async def execution(self, project, execution_id):
+        execution = await self.execution_record(project, execution_id)
         if execution["manifest"].get("mode") == "automated":
             if not project_automation_available():
                 raise HTTPException(404, "Test execution not found in this project.")
@@ -157,7 +207,7 @@ class TestResults:
         public = {key: execution[key] for key in ("execution_id", "schema_version", "project_id", "manifest", "manifest_digest", "created_by", "created_at")}
         count = len(records)
         public.update({"results": [self.public(row) for row in records], "expectations": {item["testcase_id"]: expectations(item["specification"]["case"]) for item in execution["manifest"]["cases"]}, "completed_count": count,
-                       "lifecycle": "completed" if count == len(execution["manifest"]["cases"]) else "in_progress"})
+                       "lifecycle": "completed" if count == len(execution["manifest"]["cases"]) else "in_progress" if count else "not_started"})
         if project_automation_available():
             public["mode_locked"] = bool(count or execution.get("mode_locked"))
         return public

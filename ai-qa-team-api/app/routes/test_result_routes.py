@@ -5,7 +5,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from app.db.connection import db
-from app.models.test_result import ManualResultInput, ManualExecutionInput
+from app.models.test_result import CloneExecutionInput, ManualResultInput, ManualExecutionInput
 from app.models.approved_visual_run import Contract
 from app.routes.approved_visual_runs import actor_id
 from app.services.test_results import TestResults
@@ -229,9 +229,24 @@ async def create_execution(project_id: str, payload: ManualExecutionInput, respo
 
 @router.get("/executions")
 async def executions(project_id: str, response: Response, skip: int = Query(0, ge=0, le=10000), user=Depends(get_current_user)):
-    await require_project_member(project_id, user)
+    access = await require_project_member(project_id, user)
     response.headers["Cache-Control"] = "private, no-store"
-    return await TestResults(db).executions(project_id, skip)
+    result = await TestResults(db).executions(project_id, skip)
+    admin = bool(access and access[1].get("role") == "ADMIN")
+    for record in result["records"]:
+        record["can_clone"] = record["mode"] == "manual" or admin
+    return result
+
+
+@router.post("/executions/{execution_id}/clone", status_code=201)
+async def clone_execution(project_id: str, execution_id: RunId, payload: CloneExecutionInput,
+                          response: Response, user=Depends(get_current_user)):
+    access = await require_project_member(project_id, user)
+    response.headers["Cache-Control"] = "private, no-store"
+    results = TestResults(db)
+    source = await results.execution_record(project_id, execution_id)
+    admin = bool(access and access[1].get("role") == "ADMIN")
+    return await results.clone_execution(project_id, source, actor_id(user), payload, can_automate=admin)
 
 
 @router.get("/automation-environments")
@@ -282,6 +297,7 @@ async def execution(project_id: str, execution_id: Annotated[str, Path(pattern=r
                                                          "device_dispatch": {"$exists": True}})
     result = await TestResults(db).execution(project_id, execution_id)
     admin = bool(access and access[1].get("role") == "ADMIN")
+    result["can_clone"] = result["manifest"].get("mode") == "manual" or admin
     if result["manifest"].get("mode") == "automated":
         result["can_run"] = admin
     if project_automation_available():
