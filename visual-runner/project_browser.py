@@ -19,6 +19,7 @@ from robot.api.deco import keyword, library
 from lab.webdriver import DirectWebDriver
 from browserstack_tunnel import BrowserStackTunnel
 from orangehrm_pilot import DASHBOARD, ELEMENT_KEY, LOGIN, OrangeHRMProxy, PilotProxy, element, until
+import project_dropdown
 from project_table import observe_table
 from workflow_preflight import BrowserStackAdapter, emit
 
@@ -37,7 +38,9 @@ SENSITIVE_CONTROLS = (
 )
 ACTION_LIBRARY = "project-actions-v2"
 EXTENDED_ACTION_LIBRARY = "project-actions-v3"
-PORTABLE_LIBRARIES = {ACTION_LIBRARY, EXTENDED_ACTION_LIBRARY}
+DROPDOWN_ACTION_LIBRARY = "project-actions-v4"
+EXTENDED_LIBRARIES = {EXTENDED_ACTION_LIBRARY, DROPDOWN_ACTION_LIBRARY}
+PORTABLE_LIBRARIES = {ACTION_LIBRARY, *EXTENDED_LIBRARIES}
 TABLE_CHECKS = {"table_column_equals", "table_row_count"}
 CLICKABLE = "button,a,input[type='button'],input[type='submit'],input[type='radio'],[role='button'],[role='link'],[role='tab']"
 EDITABLE = "textarea,input:not([type]),input[type='text'],input[type='search'],input[type='email'],input[type='tel'],input[type='url'],input[type='number']"
@@ -168,7 +171,7 @@ class BrowserCase:
 
     def observe(self, rule):
         self.origin_check()
-        if self.action_library == EXTENDED_ACTION_LIBRARY and rule["kind"] == "popup_open":
+        if self.action_library in EXTENDED_LIBRARIES and rule["kind"] == "popup_open":
             return not self.in_frame and len(self.browser.command("GET", "window/handles")) == 2
         if rule["kind"] == "title":
             return self.browser.command("GET", "title") == rule["value"]
@@ -176,10 +179,13 @@ class BrowserCase:
             return bool(self.named("h1,h2,h3,h4,h5,h6,[role='heading']", rule["value"]))
         if rule["kind"] == "login_form":
             return bool(element(self.browser, "form input[type='password']"))
-        if self.action_library == EXTENDED_ACTION_LIBRARY and rule["kind"] in TABLE_CHECKS:
+        if self.action_library in EXTENDED_LIBRARIES and rule["kind"] in TABLE_CHECKS:
             result = observe_table(self.browser.command, rule)
             self.origin_check()
             return result
+        if self.action_library == DROPDOWN_ACTION_LIBRARY and rule["kind"] == "dropdown_option_selected":
+            dropdown = project_dropdown.resolve(self, rule["target"])
+            return project_dropdown.selected(self, dropdown, rule["target"], rule["value"]) if dropdown else None
         if self.action_library in PORTABLE_LIBRARIES:
             return self.observe_portable(rule)
         raise ValueError("Unknown browser assertion")
@@ -262,7 +268,7 @@ class BrowserCase:
     def check(self, rule):
         if until(lambda: self.observe(rule)):
             return "passed"
-        if rule["kind"] in {"view", "field_data", "selected_option", "toggle_state", "control_state", *TABLE_CHECKS}:
+        if rule["kind"] in {"view", "field_data", "selected_option", "dropdown_option_selected", "toggle_state", "control_state", *TABLE_CHECKS}:
             return "failed" if self.observe(rule) is False else "needs_review"
         # A missing/ambiguous element is inconclusive. A readable contradictory title is a failure.
         return "failed" if rule["kind"] == "title" and self.browser.command("GET", "title") else "needs_review"
@@ -315,7 +321,9 @@ class BrowserCase:
             self.origin_check()
             return True
         self.origin_check()
-        if self.action_library == EXTENDED_ACTION_LIBRARY:
+        if self.action_library == DROPDOWN_ACTION_LIBRARY and kind == "choose_dropdown_option":
+            return project_dropdown.choose(self, operation["target"], operation["value"])
+        if self.action_library in EXTENDED_LIBRARIES:
             if kind in {"enter_frame", "exit_frame"}:
                 return self.switch_document(operation)
             if kind in {"switch_popup", "return_window", "close_popup"}:

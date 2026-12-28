@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from app.services import project_actions
 from app.services.generated_case_readiness import check_generated_case
-from app.services.project_actions import EXTENDED_VERSION, VERSION
+from app.services.project_actions import DROPDOWN_VERSION, EXTENDED_VERSION, VERSION
 from app.services.project_browser_plan import compile_case
 
 
@@ -103,6 +103,47 @@ class PortableActionsTest(unittest.TestCase):
             "Additional expectation 1: check is unsupported.",
             "This case includes cleanup steps that require manual execution.",
         ])
+
+    def test_generated_role_filter_gets_labeled_dropdown_wording_and_keeps_manual_checks(self):
+        case = {"procedure": [
+            {"instruction": 'Select User Role = ESS in "User Role" dropdown',
+             "expected": 'Option "ESS" is selected in "User Role" dropdown'},
+            {"instruction": 'Select Status = Active in "User Role" dropdown',
+             "expected": 'Text "Active" is visible'},
+            {"instruction": "Sign in using the selected environment role", "expected": "The login form is visible"},
+        ], "assertions": ["Every returned user meets the filters."]}
+        report = check_generated_case(case, action_library=DROPDOWN_VERSION)
+        self.assertEqual(case["procedure"][0], {
+            "instruction": 'Choose "ESS" from dropdown "User Role"',
+            "expected": 'Option "ESS" is selected in dropdown "User Role"',
+        })
+        self.assertEqual(case["procedure"][1]["instruction"], 'Select Status = Active in "User Role" dropdown')
+        self.assertEqual(report["wording_fixes"], 2)
+        self.assertEqual(report["issues"], [
+            "Step 2: action is unsupported.",
+            "Step 3: sign-in needs an expected result from after authentication.",
+            "Additional expectation 1: check is unsupported.",
+        ])
+        plan, issues = self.compile(**case["procedure"][0], library=DROPDOWN_VERSION)
+        self.assertEqual(issues, [])
+        self.assertEqual(plan["action_library"], DROPDOWN_VERSION)
+        _, old_issues = self.compile(**case["procedure"][0], library=EXTENDED_VERSION)
+        self.assertEqual(len(old_issues), 2)
+        plan, issues = self.compile('Click "Search"', 'In table "System Users", there are 2 visible data rows',
+                                    library=DROPDOWN_VERSION)
+        self.assertEqual(issues, [])
+        self.assertEqual(plan["action_library"], EXTENDED_VERSION)
+
+    def test_copied_business_flow_dropdown_compiles_without_wording_changes(self):
+        step = {"instruction": 'Select "User Role = ESS" in "User Role" dropdown',
+                "expected": 'Option "ESS" is selected in "User Role" dropdown'}
+        case = {"procedure": [step.copy()], "assertions": [step["expected"]]}
+        report = check_generated_case(case, action_library=DROPDOWN_VERSION, protected_steps={1})
+        self.assertEqual(case["procedure"][0], step)
+        self.assertEqual(report, {"status": "supported_wording", "wording_fixes": 1, "issues": []})
+        plan, issues = compile_case(case, action_library=DROPDOWN_VERSION)
+        self.assertEqual(issues, [])
+        self.assertEqual(plan["action_library"], DROPDOWN_VERSION)
 
     def test_approved_version_data_mapping_can_be_used_for_entry_and_checks(self):
         case = {"public_data": {"Sample name": "Taylor"}, "procedure": [{

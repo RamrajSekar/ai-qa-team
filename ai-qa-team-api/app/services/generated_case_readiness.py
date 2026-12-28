@@ -2,6 +2,7 @@
 import re
 from copy import deepcopy
 
+from app.services.project_actions import DROPDOWN_VERSION, dropdown_action_alias, dropdown_check_alias
 from app.services.project_browser_plan import compile_case
 
 
@@ -31,13 +32,19 @@ def wording_candidate(text, aliases):
 def check_generated_case(case, *, action_library, protected_steps=()):
     original, _ = compile_case(case, action_library=action_library)
     proposed = deepcopy(case)
+    dropdowns = action_library == DROPDOWN_VERSION
     for index, (step, compiled) in enumerate(zip(proposed["procedure"], original["steps"]), 1):
         if index in protected_steps:
             continue
         if not compiled["check"]:
             step["expected"] = wording_candidate(step["expected"], CHECK_ALIASES)
+        if dropdowns:
+            step["expected"] = dropdown_check_alias(step["expected"]) or step["expected"]
+            step["instruction"] = dropdown_action_alias(step["instruction"]) or step["instruction"]
         if not compiled["action"]:
             instruction = wording_candidate(step["instruction"], ACTION_ALIASES)
+            if dropdowns:
+                instruction = dropdown_action_alias(instruction) or instruction
             verification = re.fullmatch(r"Verify (?:that )?(.+)", instruction, flags=re.IGNORECASE)
             if verification and verification[1] == case["procedure"][index - 1]["expected"].strip().rstrip("."):
                 instruction = "Wait until " + step["expected"]
@@ -45,6 +52,8 @@ def check_generated_case(case, *, action_library, protected_steps=()):
     for index, compiled in enumerate(original["assertions"]):
         if not compiled:
             proposed["assertions"][index] = wording_candidate(proposed["assertions"][index], CHECK_ALIASES)
+        if dropdowns:
+            proposed["assertions"][index] = dropdown_check_alias(proposed["assertions"][index]) or proposed["assertions"][index]
 
     checked, _ = compile_case(proposed, action_library=action_library)
     repaired = 0

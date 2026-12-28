@@ -24,7 +24,7 @@ def require_available():
 
 
 def enabled_action_library():
-    return project_actions.EXTENDED_VERSION if settings.features.project_action_library else None
+    return project_actions.DROPDOWN_VERSION if settings.features.project_action_library else None
 
 
 def target_host(url):
@@ -55,37 +55,49 @@ def action(text, url, host):
 
 def compile_case(case, url=None, host=None, role=None, *, action_library=None):
     """Without an environment URL, check the portable wording only."""
-    portable = action_library in {project_actions.VERSION, project_actions.EXTENDED_VERSION}
+    portable = action_library in project_actions.PORTABLE_VERSIONS
     actions = project_actions.portable_actions(action_library)
     checks = project_actions.portable_checks(action_library)
     data = project_actions.approved_data(case) if portable else {}
+    dropdowns = action_library == project_actions.DROPDOWN_VERSION
+
+    def compile_check(text):
+        base = check(text)
+        if base or not portable:
+            return base, False
+        normalized = (project_actions.dropdown_check_alias(text) or text) if dropdowns else text
+        compiled = project_actions.match_phrase(normalized, checks, data)
+        return compiled, compiled is not None
+
     steps, issues = [], []
     uses_portable = False
     for index, step in enumerate(case.get("procedure", []), 1):
         operation = action(step["instruction"], url, host)
-        assertion = check(step["expected"])
+        assertion, portable_check = compile_check(step["expected"])
+        uses_portable |= portable_check
         if portable:
             if not operation:
-                operation = project_actions.match_phrase(step["instruction"], actions, data, checks=checks)
+                instruction = step["instruction"]
+                if dropdowns:
+                    instruction = project_actions.dropdown_action_alias(instruction) or instruction
+                operation = project_actions.match_phrase(instruction, actions, data, checks=checks)
                 uses_portable |= operation is not None
-            if not assertion:
-                assertion = project_actions.match_phrase(step["expected"], checks, data)
-                uses_portable |= assertion is not None
         if not operation:
             issues.append(f"Step {index}: action is unsupported.")
         if not assertion:
             issues.append(f"Step {index}: expected result is unsupported.")
         if url is not None and operation and operation["kind"] == "sign_in" and not role:
             issues.append(f"Step {index}: select a saved credential role.")
+        if (dropdowns and operation and operation["kind"] == "sign_in"
+                and assertion and assertion["kind"] == "login_form"):
+            issues.append(f"Step {index}: sign-in needs an expected result from after authentication.")
         steps.append({"action": operation, "check": assertion})
     if not steps:
         issues.append("No approved test steps are available.")
     extra = []
     for index, assertion in enumerate(case.get("assertions", []), 1):
-        compiled = check(assertion)
-        if not compiled and portable:
-            compiled = project_actions.match_phrase(assertion, checks, data)
-            uses_portable |= compiled is not None
+        compiled, portable_check = compile_check(assertion)
+        uses_portable |= portable_check
         if not compiled:
             issues.append(f"Additional expectation {index}: check is unsupported.")
         extra.append(compiled)
@@ -94,6 +106,10 @@ def compile_case(case, url=None, host=None, role=None, *, action_library=None):
     plan = {"steps": steps, "assertions": extra}
     if uses_portable:
         instructions = extra + [rule for step in steps for rule in (step["action"], step["check"])]
-        extended = any(project_actions.requires_extended_library(rule) for rule in instructions)
-        plan["action_library"] = project_actions.EXTENDED_VERSION if extended else project_actions.VERSION
+        if any(project_actions.requires_dropdown_library(rule) for rule in instructions):
+            plan["action_library"] = project_actions.DROPDOWN_VERSION
+        elif any(project_actions.requires_extended_library(rule) for rule in instructions):
+            plan["action_library"] = project_actions.EXTENDED_VERSION
+        else:
+            plan["action_library"] = project_actions.VERSION
     return plan, issues
