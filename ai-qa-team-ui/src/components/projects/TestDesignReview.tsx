@@ -10,7 +10,12 @@ interface Design {
   public_data: Record<string, string>; procedure: { instruction: string; expected: string }[];
   assertions: string[]; cleanup: string[]; acceptance_criteria_refs: string[]; rule_references: string[];
 }
-interface Version { approved_by?: string; approved_by_display_name?: string; approved_by_project_role?: string | null; approved_at?: string; approval_policy?: string; version_id: string; status: string; stale: boolean; case: Design; content_digest: string }
+interface Version {
+  created_by?: string; created_by_display_name?: string; created_at?: string;
+  approved_by?: string; approved_by_display_name?: string; approved_at?: string;
+  parent_version_id?: string | null;
+  version_id: string; status: string; stale: boolean; case: Design;
+}
 interface ReviewState {
   archived?: boolean;
   automation_wording?: string;
@@ -22,6 +27,29 @@ interface ReviewState {
 const clean = (values: string[]) => values.map(item => item.trim()).filter(Boolean);
 
 type ReviewProps = { testcase: CatalogCase; projectId: string; canApprove: boolean; executionReview?: boolean; onApproved?: () => void };
+
+function ChangeHistory({ versions }: { versions: Version[] }) {
+  const names = new Map<string, string>();
+  for (const version of versions) {
+    if (version.created_by && version.created_by_display_name && !names.has(version.created_by)) {
+      names.set(version.created_by, version.created_by_display_name);
+    }
+    if (version.approved_by && version.approved_by_display_name && !names.has(version.approved_by)) {
+      names.set(version.approved_by, version.approved_by_display_name);
+    }
+  }
+  return <section aria-label="Change history" className="space-y-2">
+    <h3 className="font-semibold">Change history</h3>
+    <ul className="divide-y">
+      {versions.map(version => <li key={version.version_id} className="py-2">
+        <p>Saved by {version.created_by_display_name || names.get(version.created_by || "") || version.created_by || "Unknown user"}
+          {version.created_at && <> · <time dateTime={version.created_at}>{new Date(version.created_at).toLocaleString()}</time></>}</p>
+        {version.approved_by && <p>Approved by {version.approved_by_display_name || names.get(version.approved_by) || version.approved_by}
+          {version.approved_at && <> · <time dateTime={version.approved_at}>{new Date(version.approved_at).toLocaleString()}</time></>}</p>}
+      </li>)}
+    </ul>
+  </section>;
+}
 
 export function TestCasePreview({ testcase, version }: { testcase: CatalogCase; version?: Version }) {
   const saved = version?.case;
@@ -141,7 +169,9 @@ export default function TestDesignReview({ testcase, projectId, canApprove, exec
   const activeVersion = state?.versions.find(version => version.version_id === state.active_version_id);
   const mayApprove = !archived && (state?.approval_policy?.can_approve ?? canApprove);
   const adminOnly = state?.approval_policy?.admin_only ?? true;
-  const candidate = state?.versions.find(version => version.version_id === approvalId && version.status === "draft") || state?.versions.find(version => version.status === "draft");
+  const drafts = state?.versions.filter(version => version.status === "draft"
+    && (version.parent_version_id ?? null) === state.active_version_id);
+  const candidate = drafts?.find(version => version.version_id === approvalId) || drafts?.[0];
 
   function draftContent() {
     return { ...design, preconditions: clean(design.preconditions), assertions,
@@ -157,9 +187,9 @@ export default function TestDesignReview({ testcase, projectId, canApprove, exec
     await load(); setApprovalId(version.version_id); setDirty(false); setReviewed(false);
     setMessage("Draft saved. Review the saved steps and expected results below, then approve the test case.");
   }
-  function copy(version: Version, forApproval = false) {
+  function reviewDraft(version: Version) {
     setDesign(version.case); setParent(state?.active_version_id || null);
-    setAcknowledged(false); setReviewed(false); setDirty(!forApproval); setApprovalId(version.version_id); setReadiness(undefined); saveKey.current = null;
+    setAcknowledged(false); setReviewed(false); setDirty(false); setApprovalId(version.version_id); setReadiness(undefined); saveKey.current = null;
   }
   async function download(version: Version, format: "json" | "text") {
     const response = await apiFetch(`${base}/${version.version_id}/export?format=${format}`);
@@ -179,7 +209,6 @@ export default function TestDesignReview({ testcase, projectId, canApprove, exec
       {open && <div className="space-y-4 mt-3 test-design-review">
     {!archived && <div className="design-guide"><strong>1. Edit test steps → 2. Save draft → 3. Review &amp; approve</strong><p>Approval applies to an exact saved version. It does not start a test execution.</p></div>}
     {state && <p role="status">{archived ? "Archived test case" : state.review_required ? "Test case needs review" : "An approved version is available"}</p>}
-    {activeVersion?.approved_by && <p className="workspace-metadata">Approved by {activeVersion.approved_by_display_name || activeVersion.approved_by}{activeVersion.approved_by_project_role ? ` (${activeVersion.approved_by_project_role})` : ""}{activeVersion.approved_at ? ` · ${new Date(activeVersion.approved_at).toLocaleString()}` : ""}</p>}
     {!archived && !mayApprove && adminOnly && <p>A project administrator must approve the saved draft. You can prepare it for review.</p>}
     {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     {!archived && !adminOnly && <p>Any authorized project member can approve the saved version.</p>}
@@ -233,7 +262,7 @@ export default function TestDesignReview({ testcase, projectId, canApprove, exec
       <h3 className="font-semibold">Review &amp; approve saved draft</h3>
       {!candidate ? <p>{state?.active_version_id ? "This test case already has an approved version. Save a successor draft only when changes are needed." : "Save a draft first. The approval action becomes available after an authorized reviewer reviews its saved content."}</p> : <>
         <p>{candidate.case.title}{candidate.stale ? " · source changed; save a reviewed successor draft" : " · saved draft"}</p>
-        {dirty ? <button className="workspace-button" disabled={busy} onClick={() => copy(candidate, true)} aria-label="Review saved draft">Review</button> : <>
+        {dirty ? <button className="workspace-button" disabled={busy} onClick={() => reviewDraft(candidate)} aria-label="Review saved draft">Review</button> : <>
           <ol className="list-decimal pl-6">{candidate.case.procedure.map((step, index) => <li key={index}><p>{step.instruction}</p><p>Expected: {step.expected}</p></li>)}</ol>
           <p>Acceptance-criteria links: {candidate.case.acceptance_criteria_refs.join("; ") || "None selected"}</p>
           {(candidate.case.assertions.length > 0 || candidate.case.cleanup.length > 0) && <details><summary>Saved execution checks and cleanup</summary>
@@ -249,14 +278,12 @@ export default function TestDesignReview({ testcase, projectId, canApprove, exec
       {candidate && dirty && <p>Editor changes are not included in the saved draft. Save your changes, or choose Review saved draft to load that exact version.</p>}
     </div></>}
     <button className="workspace-button" disabled={busy} onClick={() => void action(load)}>Refresh design review</button>
-    {!!state?.versions.length && <details><summary>Saved version history and exports</summary>{state.versions.map(version => <details key={version.version_id} className="border rounded p-3"><summary>{version.case.title} · {version.status}{version.stale ? " · source review required" : ""}</summary>
-      <pre className="whitespace-pre-wrap text-sm">{JSON.stringify(version.case, null, 2)}</pre><p className="workspace-metadata">Version {version.version_id} · Digest {version.content_digest}</p>
-      {version.approved_by && <p>Approved by {version.approved_by_display_name || version.approved_by} · User {version.approved_by}{version.approved_by_project_role ? ` · Project role ${version.approved_by_project_role}` : ""}{version.approved_at ? ` · ${new Date(version.approved_at).toLocaleString()}` : ""}{version.approval_policy ? ` · Policy: ${version.approval_policy.replaceAll("_", " ")}` : ""}</p>}
-      {!archived && <button className="workspace-button" disabled={busy} onClick={() => copy(version)}>Copy into successor editor</button>}
-      {!archived && version.status === "draft" && <button className="workspace-button" disabled={busy} onClick={() => copy(version, true)} aria-label="Review this saved draft">Review</button>}
-      {version.status === "approved" && <><button className="workspace-button" disabled={busy} onClick={() => void action(() => download(version, "text"))}>Export approved text</button><button className="workspace-button" disabled={busy} onClick={() => void action(() => download(version, "json"))}>Export approved JSON</button></>}
-    </details>)}</details>}
+    {activeVersion && <details><summary>Export approved test case</summary>
+      <button className="workspace-button" disabled={busy} onClick={() => void action(() => download(activeVersion, "text"))}>Export approved text</button>
+      <button className="workspace-button" disabled={busy} onClick={() => void action(() => download(activeVersion, "json"))}>Export approved JSON</button>
+    </details>}
       </div>}
     </details>
+    {!!state?.versions.length && <ChangeHistory versions={state.versions} />}
   </>;
 }

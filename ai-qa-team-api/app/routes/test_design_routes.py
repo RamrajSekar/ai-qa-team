@@ -64,7 +64,8 @@ async def draft_readiness(project_id: str, testcase_id: CaseId, payload: DraftRe
 @router.post("/cases/{testcase_id}", status_code=201)
 async def create(project_id: str, testcase_id: CaseId, payload: TestDesignDraft, user=Depends(get_current_user)):
     await require_project_member(project_id, user)
-    return await TestDesignReview(db).create(project_id, testcase_id, actor_id(user), payload)
+    actor = actor_id(user)
+    return await TestDesignReview(db).create(project_id, testcase_id, actor, payload, actor_name=user.get("name"))
 
 
 @router.post("/cases/{testcase_id}/{version_id}/approve")

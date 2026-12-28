@@ -121,7 +121,7 @@ class TestDesignReview:
                 "current_context": current, "approved_expected_rules": rules,
                 "versions": [{**item, "stale": not current or item["context_digest"] != digest(current)} for item in versions]}
 
-    async def create(self, project, testcase, actor, payload):
+    async def create(self, project, testcase, actor, payload, *, actor_name=None):
         self.gate()
         collection = self.db["test_design_documents"]
         scope = self.scope(project, testcase)
@@ -150,6 +150,8 @@ class TestDesignReview:
             "parent_version_id": parent, "case": content, "context": context, "context_digest": digest(context),
             "content_digest": digest([content, context]), "created_by": actor, "created_at": datetime.now(timezone.utc).isoformat(),
             "idempotency_key": payload.idempotency_key, "request_digest": request_digest}
+        if actor_name:
+            version["created_by_display_name"] = actor_name[:240]
         version["source_changes_acknowledged"] = payload.acknowledge_source_changes
         if len(json.dumps(version, ensure_ascii=False).encode()) > MAX_VERSION_BYTES:
             raise HTTPException(413, "Keep this reviewed case and its source snapshot within 120000 UTF-8 bytes.")

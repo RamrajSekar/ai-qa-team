@@ -159,13 +159,17 @@ class TestDesignReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post('/projects/P2/test-design/cases/TC1/'+version['version_id']+'/approve')).status_code,404)
 
     async def test_approver_identity_is_server_owned_and_preserved(self):
-        self.user['name']='Original reviewer'
+        self.user['name']='Original author'
         draft=await self.draft()
+        self.assertEqual(draft['created_by_display_name'],'Original author')
+        self.assertTrue(draft['created_at'])
+        self.user['name']='Original reviewer'
         response=await self.client.post(self.base+'/'+draft['version_id']+'/approve',json={'approved_by':'spoofed','approved_by_display_name':'spoofed'})
         self.assertEqual(response.status_code,200)
         version=response.json()
         self.assertEqual(version['approved_by'],'reviewer')
         self.assertEqual(version['approved_by_display_name'],'Original reviewer')
+        self.assertEqual(version['created_by_display_name'],'Original author')
         self.assertEqual(version['approved_by_project_role'],'ADMIN')
         self.assertEqual(version['approval_policy'],'admin_required')
         self.assertTrue(version['approved_at'])
