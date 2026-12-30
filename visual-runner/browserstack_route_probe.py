@@ -22,7 +22,11 @@ def probe_worker_environment(binary, credentials):
     baseline = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE"}
     windows_runtime = {"PATH", "COMSPEC", "PROGRAMDATA", "ALLUSERSPROFILE", "HOMEDRIVE", "HOMEPATH",
                        "PROGRAMFILES", "PROGRAMFILES(X86)"}
-    for label, allowed in (("baseline", baseline), ("Windows runtime", baseline | windows_runtime)):
+    windows_runtime.update({"COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+                            "PROGRAMW6432", "OS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER",
+                            "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "PUBLIC",
+                            "PATHEXT", "SESSIONNAME", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "CI", "GITHUB_ACTIONS"})
+    for label, allowed in (("Windows runtime", baseline | windows_runtime),):
         result = subprocess.run([sys.executable, "-E", "-s", str(Path(__file__).with_name("project_browser.py"))],
                                 input=json.dumps(payload) + "\n", encoding="utf-8", stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=100,
