@@ -12,6 +12,13 @@ import httpx
 
 MAX_AUTOMATIC_BASE64 = 32_768
 
+
+class WorkerStartupError(RuntimeError):
+    def __init__(self, stage, response, error):
+        status = response.status_code if response is not None else "unavailable"
+        super().__init__(f"{stage} failed (HTTP status: {status}; {type(error).__name__}).")
+
+
 def project_endpoint(api, project):
     api = api.rstrip("/")
     base = urlsplit(api)
@@ -33,24 +40,47 @@ class Worker:
 
     async def request(self, client, operation, *, payload=None, get=False):
         if monotonic() >= self.refresh_at:
-            identity_url = httpx.URL(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]).copy_merge_params(
-                {"audience": "aiqa-browserstack-worker"})
-            reply = await client.get(identity_url,
-                headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
-            reply.raise_for_status()
-            self.token = reply.json()["value"]
+            reply = None
+            try:
+                identity_url = httpx.URL(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]).copy_merge_params(
+                    {"audience": "aiqa-browserstack-worker"})
+                reply = await client.get(identity_url,
+                    headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+                reply.raise_for_status()
+                token = reply.json()["value"]
+                if not isinstance(token, str) or not token:
+                    raise ValueError("Identity response is missing a token")
+            except Exception as error:
+                raise WorkerStartupError("GitHub identity token request", reply, error) from None
+            self.token = token
             self.refresh_at = monotonic() + 120
+            print(f"GitHub identity token received (HTTP {reply.status_code}).", flush=True)
         return await client.request("GET" if get else "POST", f"{self.endpoint}/{operation}",
             headers={"Authorization": "Bearer " + self.token}, json=payload)
 
     async def claim(self, client):
-        async with asyncio.timeout(150):
-            while True:
-                reply = await self.request(client, "claim")
-                if reply.status_code != 425:
-                    reply.raise_for_status()
-                    return reply.json()
-                await asyncio.sleep(3)
+        reply = None
+        claim_pending = False
+        try:
+            async with asyncio.timeout(150):
+                while True:
+                    reply = None
+                    reply = await self.request(client, "claim")
+                    if reply.status_code != 425:
+                        reply.raise_for_status()
+                        payload = reply.json()
+                        if not isinstance(payload, dict):
+                            raise ValueError("Claim response must be an object")
+                        print(f"AIQA claim accepted (HTTP {reply.status_code}).", flush=True)
+                        return payload
+                    if not claim_pending:
+                        print("AIQA claim is waiting for dispatch registration (HTTP 425).", flush=True)
+                        claim_pending = True
+                    await asyncio.sleep(3)
+        except WorkerStartupError:
+            raise
+        except Exception as error:
+            raise WorkerStartupError("AIQA claim", reply, error) from None
 
     def configure_browser(self, payload):
         provider = payload.get("provider") or {"username": os.environ["BROWSERSTACK_USERNAME"],
@@ -124,5 +154,7 @@ class Worker:
 if __name__ == "__main__":
     try:
         asyncio.run(Worker().run())
+    except WorkerStartupError as error:
+        sys.exit(str(error))
     except Exception:
         sys.exit("Hosted BrowserStack execution stopped. See Test Execution for status.")
