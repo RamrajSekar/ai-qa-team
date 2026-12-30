@@ -107,6 +107,35 @@ class HostedExecutionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, 409)
             credentials.assert_not_awaited()
 
+    async def test_claim_reclaims_and_reserves_the_selected_capacity_slot(self):
+        from app.workers.approved_workflow_worker import SLOT
+
+        case = {"testcase_id": "TC017"}
+        for manifest_settings, binding, expected_slot in (
+            ({}, "github_run_id", SLOT),
+            ({"browserstack_connection": "own", "browserstack_account": "account"},
+             "github_run_id", "project-browser-account:account"),
+            ({}, "device_dispatch", "project-browser-device:123"),
+        ):
+            with self.subTest(slot=expected_slot):
+                row = {"execution_id": "execution", binding: "123", "manifest": {"cases": [case], **manifest_settings},
+                       "case_runs": [{}]}
+                rows = SimpleNamespace(find_one=AsyncMock(side_effect=[None, row]),
+                                       find_one_and_update=AsyncMock(return_value=row))
+                slots = SimpleNamespace(delete_one=AsyncMock(), insert_one=AsyncMock(),
+                                        update_one=AsyncMock(return_value=SimpleNamespace(matched_count=1)))
+                with patch("app.workers.project_execution_worker.private_payload", new_callable=AsyncMock,
+                           return_value={"plan": {}}):
+                    result = await hosted.claim({"approved_visual_execution_slots": slots}, rows, {}, "123", binding=binding)
+
+                self.assertEqual(result, {"plan": {}})
+                expired = slots.delete_one.await_args.args[0]
+                self.assertEqual(expired["_id"], expected_slot)
+                self.assertIn("$lte", expired["expires_at"])
+                self.assertEqual(slots.insert_one.await_args.args[0]["_id"], expected_slot)
+                self.assertEqual(slots.update_one.await_args.args[0]["_id"], expected_slot)
+                self.assertEqual(rows.find_one_and_update.await_args.args[1]["$set"]["lifecycle"], "running")
+
     async def test_report_cannot_pass_without_a_registered_browser(self):
         rows = SimpleNamespace(find_one=AsyncMock(return_value={
             "manifest": {"cases": [{"plan": {"steps": [{"action": {"kind": "open"}}], "assertions": []}}]}}),
