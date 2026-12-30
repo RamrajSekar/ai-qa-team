@@ -152,7 +152,7 @@ async def claim(db, rows, scope, run_id, *, binding="github_run_id"):
     lease = {"_id": slot_for(row), "run_id": row["execution_id"], "token": run_id}
     now = utcnow()
     opens_before = now + timedelta(seconds=30)
-    await slots.delete_one({"_id": SLOT, "expires_at": {"$lte": now}})
+    await slots.delete_one({"_id": lease["_id"], "expires_at": {"$lte": now}})
     try:
         await slots.insert_one({**lease, "expires_at": opens_before})
     except DuplicateKeyError:
