@@ -5,10 +5,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
+import httpx
 import jwt
 from PIL import Image
+from pydantic import SecretStr
 
 from app.routes.test_result_routes import GithubBrowserReport
 from app.services import github_browserstack as hosted
@@ -45,6 +48,29 @@ class HostedIdentityTest(unittest.TestCase):
 
 
 class HostedExecutionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_dispatch_accepts_pem_with_preserved_or_flattened_line_breaks(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                serialization.NoEncryption()).decode()
+
+        async def respond(request):
+            if request.url.path.endswith("/access_tokens"):
+                token = request.headers["Authorization"].removeprefix("Bearer ")
+                claims = jwt.decode(token, key.public_key(), algorithms=["RS256"])
+                self.assertEqual(claims["iss"], "123")
+                return httpx.Response(201, json={"token": "installation-token"})
+            self.assertTrue(request.url.path.endswith("/dispatches"))
+            self.assertEqual(request.headers["Authorization"], "Bearer installation-token")
+            return httpx.Response(200, json={"workflow_run_id": 456})
+
+        client_class = httpx.AsyncClient
+        for value in (pem, pem.replace("\n", r"\n"), pem.replace("\n", "")):
+            with (patch.object(hosted.settings, "github_browserstack_private_key", SecretStr(value)),
+                  patch.object(hosted.settings, "github_browserstack_app_id", "123"),
+                  patch.object(hosted.httpx, "AsyncClient", side_effect=lambda **kwargs: client_class(
+                      transport=httpx.MockTransport(respond), **kwargs))):
+                self.assertEqual(await hosted.dispatch("PRJ", "execution"), "456")
+
     async def test_remote_snapshot_requires_opt_in_failure_and_non_login_step(self):
         image = BytesIO()
         Image.new("RGB", (10, 10), "white").save(image, format="PNG")

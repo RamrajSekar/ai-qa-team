@@ -1,7 +1,11 @@
 """Dispatch and authorize the internal GitHub-hosted BrowserStack worker."""
+import base64
 from datetime import timedelta
+import logging
+import re
 from time import time
 
+from cryptography.hazmat.primitives.serialization import load_der_private_key
 import httpx
 import jwt
 from fastapi import HTTPException
@@ -17,6 +21,9 @@ WORKFLOW = ".github/workflows/browserstack-probe.yml"
 AUDIENCE = "aiqa-browserstack-worker"
 ISSUER = "https://token.actions.githubusercontent.com"
 KEYS = jwt.PyJWKClient(f"{ISSUER}/.well-known/jwks", timeout=5)
+logger = logging.getLogger(__name__)
+APP_KEY_PEM = re.compile(r"-----BEGIN (?P<label>RSA PRIVATE KEY|PRIVATE KEY)-----"
+                         r"(?P<body>[A-Za-z0-9+/=\s]+)-----END (?P=label)-----")
 
 
 def configured(project):
@@ -28,23 +35,40 @@ def configured(project):
 
 async def dispatch(project, execution_id):
     now = int(time())
-    key = settings.github_browserstack_private_key.get_secret_value()
-    app_token = jwt.encode({"iat": now - 30, "exp": now + 300, "iss": settings.github_browserstack_app_id},
-                           key, algorithm="RS256")
-    async with httpx.AsyncClient(base_url="https://api.github.com", timeout=8,
-            headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10"}) as client:
-        grant = await client.post(f"/app/installations/{settings.github_browserstack_installation_id}/access_tokens",
-            headers={"Authorization": f"Bearer {app_token}"},
-            json={"repository_ids": [settings.github_browserstack_repository_id], "permissions": {"actions": "write"}})
-        grant.raise_for_status()
-        reply = await client.post(f"/repos/{REPOSITORY}/actions/workflows/browserstack-probe.yml/dispatches",
-            headers={"Authorization": "Bearer " + grant.json()["token"]},
-            json={"ref": settings.github_browserstack_ref, "inputs": {"execution": execution_id, "project": project}})
-        reply.raise_for_status()
-        run_id = reply.json()["workflow_run_id"]
-        if type(run_id) is not int or run_id < 1:
-            raise ValueError("Invalid GitHub run identity")
-        return str(run_id)
+    stage = "app_signing_key"
+    status = None
+    try:
+        pem = settings.github_browserstack_private_key.get_secret_value().replace(r"\n", "\n").replace(r"\r", "\r")
+        match = APP_KEY_PEM.fullmatch(pem.strip())
+        if not match:
+            raise ValueError("Expected a GitHub App private key in PEM format")
+        key = load_der_private_key(base64.b64decode("".join(match["body"].split()), validate=True), password=None)
+        app_token = jwt.encode({"iat": now - 30, "exp": now + 300, "iss": settings.github_browserstack_app_id},
+                               key, algorithm="RS256")
+        stage = "installation_token"
+        async with httpx.AsyncClient(base_url="https://api.github.com", timeout=8,
+                headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10"}) as client:
+            grant = await client.post(f"/app/installations/{settings.github_browserstack_installation_id}/access_tokens",
+                headers={"Authorization": f"Bearer {app_token}"},
+                json={"repository_ids": [settings.github_browserstack_repository_id], "permissions": {"actions": "write"}})
+            status = grant.status_code
+            grant.raise_for_status()
+            installation_token = grant.json()["token"]
+            stage = "workflow_dispatch"
+            status = None
+            reply = await client.post(f"/repos/{REPOSITORY}/actions/workflows/browserstack-probe.yml/dispatches",
+                headers={"Authorization": f"Bearer {installation_token}"},
+                json={"ref": settings.github_browserstack_ref, "inputs": {"execution": execution_id, "project": project}})
+            status = reply.status_code
+            reply.raise_for_status()
+            run_id = reply.json()["workflow_run_id"]
+            if type(run_id) is not int or run_id < 1:
+                raise ValueError("Invalid GitHub run identity")
+            return str(run_id)
+    except Exception as error:
+        logger.warning("BrowserStack dispatch stopped: stage=%s status=%s error_type=%s",
+                       stage, status, type(error).__name__)
+        raise
 
 
 def verified_run(project, authorization):
