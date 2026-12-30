@@ -9,9 +9,15 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_device_worker import DeviceWorker, device_endpoint
+from lab.webdriver import browser_version_matches
 
 
 class DeviceWorkerTests(unittest.IsolatedAsyncioTestCase):
+    def test_installed_chrome_can_differ_in_patch_only(self):
+        for version, expected in (("159.0.8154.113", True), ("159.0.8155.59", False), ("159.0.8154", False)):
+            self.assertEqual(browser_version_matches(version, "159.0.8154.59", installed_chrome=True), expected)
+        self.assertFalse(browser_version_matches("159.0.8154.113", "159.0.8154.59"))
+
     def test_production_preview_and_loopback_have_separate_api_roots(self):
         suffix = "/projects/P1/test-results/devices/E1"
         for url in ("https://ai-qa-team-api.vercel.app", "https://preview.example.test/api",

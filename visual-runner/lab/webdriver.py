@@ -16,13 +16,19 @@ SESSION_READ_SECONDS = 45
 PAGE_LOAD_MILLISECONDS = 10000
 NAVIGATION_READ_SECONDS = PAGE_LOAD_MILLISECONDS / 1000 + 2  # Allow the driver's timeout response.
 
+def browser_version_matches(browser, driver, *, installed_chrome=False):
+    if installed_chrome:
+        return (re.fullmatch(r"\d+\.\d+\.\d+\.\d+", browser) is not None
+                and browser.split(".")[:3] == driver.split(".")[:3])
+    return browser == driver
+
 
 class StaleElementReference(RuntimeError):
     pass
 
 
 class DirectWebDriver:
-    def __init__(self, chrome: str, driver: str, sample_url: str, headed: bool, workspace: Path, check, diagnostic=None, telemetry=None, tree_factory=WindowsProcessTree, *, verbose=True, maximize_window=False):
+    def __init__(self, chrome: str, driver: str, sample_url: str, headed: bool, workspace: Path, check, diagnostic=None, telemetry=None, tree_factory=WindowsProcessTree, *, verbose=True, maximize_window=False, installed_chrome=False):
         self.check, self.sample_url = check, sample_url
         self.diagnostic = diagnostic or (lambda *args: None)
         self.telemetry = telemetry or (lambda *args: None)
@@ -71,7 +77,7 @@ class DirectWebDriver:
                 'browserName': 'chrome', 'goog:chromeOptions': {'binary': chrome, 'args': args}}}})
             self.session = value['sessionId']
             self.diagnostic('version_validation')
-            if value['capabilities']['browserVersion'] != driver_version:
+            if not browser_version_matches(value['capabilities']['browserVersion'], driver_version, installed_chrome=installed_chrome):
                 raise RuntimeError('BROWSER_DRIVER_MISMATCH')
             self.version = driver_version
             self.diagnostic('session_timeouts')

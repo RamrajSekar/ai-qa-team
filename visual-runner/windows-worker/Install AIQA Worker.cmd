@@ -1,8 +1,7 @@
 @echo off
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install-AIQAWorker.ps1"
-if errorlevel 1 (
-  echo AIQA Worker setup could not finish. See the message above.
+if not exist "%~dp0Setup files\WorkerSetupDialog.ps1" (
+  echo Extract the entire AIQA Worker ZIP, then open Install AIQA Worker from the extracted folder.
   pause
   exit /b 1
 )
-pause
+start "" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0Setup files\WorkerSetupDialog.ps1"

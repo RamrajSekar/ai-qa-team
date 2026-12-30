@@ -50,12 +50,16 @@ these options. Keep the existing automation flags enabled.
   disconnecting it blocks existing manifests that pin the old connection.
 - **AIQA Worker** uses a paired Windows computer or VM. From the saved
   environment's **Execution** tab, select **Connect worker → Copy worker setup**.
-  Extract the Windows package and run **Install AIQA Worker.cmd**. Paste the
-  setup at the private prompt. After **Refresh worker status** shows Online,
+  Extract the Windows package and open **Install AIQA Worker**. Keep the
+  **Setup files** folder beside it. Paste the setup in the setup window and
+  click **Install and connect**. After **Refresh worker status** shows Online,
   select **AIQA Worker** in Test Execution and start the run from the portal.
 
-The package installs per Windows user with its own Python dependencies. First
-setup downloads the checksum-pinned Chrome for Testing and ChromeDriver pair.
+The package installs per Windows user with its own Python dependencies. Setup
+prefers installed Chrome and caches a ChromeDriver for its build. It downloads the
+checksum-pinned Chrome for Testing pair when installed Chrome cannot be matched.
+The worker selects the browser and driver again at startup. Restart it after a
+Chrome build update. Each run uses a fresh browser profile.
 Pairing uses the signed-in project
 administrator's scoped device credential. Windows DPAPI protects the credential
 at rest under that user. An interactive scheduled task starts the worker after

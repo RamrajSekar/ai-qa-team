@@ -18,9 +18,10 @@ RUNNER_FILES = (
 PACKAGES = {"anyio", "certifi", "h11", "httpcore", "httpx", "idna", "robot", "robotframework",
             "sniffio", "typing_extensions"}
 INSTALLER_FILES = (
-    "Install AIQA Worker.cmd", "Install-AIQAWorker.ps1", "Start-AIQAWorker.ps1",
-    "WorkerEndpoint.ps1", "WorkerBrowser.ps1", "WorkerManager.ps1", "chrome-for-testing.json",
+    "Install-AIQAWorker.ps1", "Start-AIQAWorker.ps1", "WorkerEndpoint.ps1", "WorkerBrowser.ps1",
+    "WorkerManager.ps1", "WorkerSetupDialog.ps1", "chrome-for-testing.json",
 )
+SUPPORT = "Setup files/"
 
 
 def add_tree(archive, root, prefix):
@@ -48,13 +49,15 @@ def package(options):
     with TemporaryDirectory(dir=output.parent) as temporary:
         staged = Path(temporary) / output.name
         with ZipFile(staged, "w", compression=ZIP_DEFLATED, compresslevel=3) as archive:
+            launcher = "Install AIQA Worker.cmd"
+            archive.write(TOOLS / launcher, launcher)
             for name in INSTALLER_FILES:
-                archive.write(TOOLS / name, name)
-            archive.writestr("worker-build.json", json.dumps({"build": options.build, "chrome_version": chrome["version"]}))
-            archive.writestr("python/python312._pth", "python312.zip\n.\nLib\\site-packages\n..\\worker\n")
+                archive.write(TOOLS / name, SUPPORT + name)
+            archive.writestr(SUPPORT + "worker-build.json", json.dumps({"build": options.build, "chrome_version": chrome["version"]}))
+            archive.writestr(SUPPORT + "python/python312._pth", "python312.zip\n.\nLib\\site-packages\n..\\worker\n")
             for path in sorted(runtime.iterdir()):
                 if path.is_file() and (path.suffix in {".dll", ".pyd", ".cat"} or path.name in {"python.exe", "python312.zip", "LICENSE.txt"}):
-                    archive.write(path, f"python/{path.name}")
+                    archive.write(path, f"{SUPPORT}python/{path.name}")
             dependencies = runtime / "Lib/site-packages"
             installed = {path.name for path in dependencies.iterdir()}
             if not {"httpx", "robot", "typing_extensions.py"} <= installed:
@@ -62,16 +65,16 @@ def package(options):
             for path in sorted(dependencies.iterdir()):
                 family = path.name.split("-", 1)[0] if path.name.endswith(".dist-info") else path.stem
                 if family in PACKAGES:
-                    prefix = f"python/Lib/site-packages/{path.name}"
+                    prefix = f"{SUPPORT}python/Lib/site-packages/{path.name}"
                     if path.is_dir():
                         add_tree(archive, path, prefix)
                     else:
                         archive.write(path, prefix)
             for name in RUNNER_FILES:
-                archive.write(RUNNER / name, f"worker/{name}")
+                archive.write(RUNNER / name, f"{SUPPORT}worker/{name}")
             if browser:
                 for name in ("chrome-win64", "chromedriver-win64"):
-                    add_tree(archive, browser / name, f"browser/{name}")
+                    add_tree(archive, browser / name, f"{SUPPORT}browser/{name}")
         staged.replace(output)
     with output.open("rb") as bundle:
         digest = file_digest(bundle, "sha256").hexdigest()

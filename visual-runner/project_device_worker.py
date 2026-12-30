@@ -31,6 +31,7 @@ class DeviceWorker(Worker):
         self.headers = {"Authorization": f"Bearer {token}"}
         self.chrome = str(args.chrome.resolve(strict=True))
         self.driver = str(args.driver.resolve(strict=True))
+        self.installed_chrome = getattr(args, "installed_chrome", False)
 
     async def request(self, client, operation, *, payload=None, get=False):
         return await client.request("GET" if get else "POST", f"{self.endpoint}/{operation}",
@@ -39,7 +40,7 @@ class DeviceWorker(Worker):
     def configure_browser(self, payload):
         if payload["browser"] != "local":
             raise ValueError("Invalid browser for this device")
-        payload.update(chrome=self.chrome, driver=self.driver)
+        payload.update(chrome=self.chrome, driver=self.driver, installed_chrome=self.installed_chrome)
 
     async def run(self, *, check_only=False):
         async with httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False) as client:
@@ -81,6 +82,7 @@ if __name__ == "__main__":
     parser.add_argument("--environment", required=True)
     parser.add_argument("--chrome", type=Path, required=True)
     parser.add_argument("--driver", type=Path, required=True)
+    parser.add_argument("--installed-chrome", action="store_true")
     parser.add_argument("--token-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--check", action="store_true", help="Verify pairing without claiming a test.")
     options = parser.parse_args()

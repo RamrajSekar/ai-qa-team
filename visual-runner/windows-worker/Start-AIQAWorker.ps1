@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 . (Join-Path $PSScriptRoot 'WorkerEndpoint.ps1')
+. (Join-Path $PSScriptRoot 'WorkerBrowser.ps1')
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 $apiUrl = Get-AIQAWorkerEndpoint $config.api_url
 if ($config.project_id -notmatch '^[A-Za-z0-9_-]{1,80}$' -or
@@ -20,14 +21,15 @@ try {
         if (-not $acquired) { return }
     }
 
+    $browser = Get-AIQAWorkerBrowser $PSScriptRoot
     $launch = New-Object System.Diagnostics.ProcessStartInfo
     $launch.FileName = Join-Path $PSScriptRoot 'python\python.exe'
     $launch.WorkingDirectory = Join-Path $PSScriptRoot 'worker'
     $launch.Arguments = '-I -B "' + (Join-Path $launch.WorkingDirectory 'project_device_worker.py') + '"' +
         ' --api "' + $apiUrl + '" --project ' + $config.project_id +
         ' --environment ' + $config.environment_id +
-        ' --chrome "' + (Join-Path $PSScriptRoot 'browser\chrome-win64\chrome.exe') + '"' +
-        ' --driver "' + (Join-Path $PSScriptRoot 'browser\chromedriver-win64\chromedriver.exe') + '" --token-stdin'
+        ' --chrome "' + $browser.chrome + '" --driver "' + $browser.driver + '" --token-stdin'
+    if ($browser.installed) { $launch.Arguments += ' --installed-chrome' }
     if ($Check) { $launch.Arguments += ' --check' }
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
