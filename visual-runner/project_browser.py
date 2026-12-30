@@ -655,7 +655,8 @@ def main():
                 try:
                     browser = DirectWebDriver(payload["chrome"], payload["driver"],
                         f"http://127.0.0.1:{proxy.server_address[1]}", payload.get("headed") is True, Path(workspace),
-                        lambda: None, telemetry=metrics.update, verbose=False, maximize_window=True)
+                        lambda: None, telemetry=metrics.update, verbose=False, maximize_window=True,
+                        installed_chrome=payload.get("installed_chrome") is True)
                     try:
                         if payload.get("report_local_session"):
                             emit({"event": "session", "id": browser.session})

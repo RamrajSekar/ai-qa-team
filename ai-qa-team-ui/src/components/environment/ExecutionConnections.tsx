@@ -129,7 +129,7 @@ export default function ExecutionConnections({ projectId, environmentId, connect
         </>}
       </div>
       {token && <div className="space-y-1">
-        <p className="workspace-metadata">Copy the setup and paste it into the private prompt in Install AIQA Worker. The setup is shown once.</p>
+        <p className="workspace-metadata">Copy the setup, open Install AIQA Worker from the extracted ZIP, and paste it into the setup window. The setup is shown once.</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="workspace-button workspace-primary" onClick={() => {
             void navigator.clipboard.writeText(JSON.stringify({

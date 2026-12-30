@@ -7,7 +7,7 @@ Add-Type -AssemblyName System.Drawing
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $profileRoot = Join-Path $env:LOCALAPPDATA 'AIQA\Worker\profiles'
 $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$installer = Join-Path $PSScriptRoot 'Install-AIQAWorker.ps1'
+$installer = Join-Path $PSScriptRoot 'WorkerSetupDialog.ps1'
 $connections = @()
 
 $form = New-Object Windows.Forms.Form
@@ -96,9 +96,9 @@ $start.Add_Click({
     } catch { $status.Text = 'Could not start this worker. Check Windows Task Scheduler.' }
 })
 $connect.Add_Click({
-    $arguments = '-NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -File "' + $installer + '"'
-    Start-Process -FilePath $powerShell -ArgumentList $arguments -WindowStyle Normal
-    $status.Text = 'Paste the portal setup into the private prompt, then refresh.'
+    $arguments = '-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "' + $installer + '"'
+    Start-Process -FilePath $powerShell -ArgumentList $arguments -WindowStyle Hidden
+    $status.Text = 'Complete setup in the installer, then refresh.'
 })
 Update-WorkerConnections
 $null = $form.ShowDialog()

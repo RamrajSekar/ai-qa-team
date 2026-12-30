@@ -1,8 +1,19 @@
+param([Security.SecureString]$PairingSetup)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 . (Join-Path $PSScriptRoot 'WorkerEndpoint.ps1')
-. (Join-Path $PSScriptRoot 'WorkerBrowser.ps1')
+$inputSecret = if ($PairingSetup) { $PairingSetup } else { Read-Host 'Paste Worker setup from AIQA Environment Setup' -AsSecureString }
+$address = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($inputSecret)
+try { $pairing = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($address) | ConvertFrom-Json }
+catch { throw 'Use Copy worker setup in the AIQA portal and paste the complete value.' }
+finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($address); $inputSecret.Dispose() }
+if ($pairing.project_id -notmatch '^[A-Za-z0-9_-]{1,80}$' -or
+    $pairing.environment_id -notmatch '^[A-Za-z0-9_-]{1,80}$' -or
+    $pairing.token -notmatch '^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$') {
+    throw 'The AIQA Worker setup is invalid.'
+}
+$apiUrl = Get-AIQAWorkerEndpoint $pairing.api_url
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $install = Join-Path $env:LOCALAPPDATA 'AIQA\Worker'
 $profiles = Join-Path $install 'profiles'
@@ -16,7 +27,8 @@ if (-not (Test-Path -LiteralPath $destination)) {
     $stage = Join-Path $install ([guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage | Out-Null
     foreach ($entry in @('python', 'worker', 'Install-AIQAWorker.ps1', 'Start-AIQAWorker.ps1',
-            'WorkerEndpoint.ps1', 'WorkerBrowser.ps1', 'WorkerManager.ps1', 'worker-build.json', 'chrome-for-testing.json')) {
+            'WorkerEndpoint.ps1', 'WorkerBrowser.ps1', 'WorkerManager.ps1', 'WorkerSetupDialog.ps1',
+            'worker-build.json', 'chrome-for-testing.json')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination $stage -Recurse
     }
     $packagedBrowser = Join-Path $PSScriptRoot 'browser'
@@ -25,32 +37,10 @@ if (-not (Test-Path -LiteralPath $destination)) {
     }
     Move-Item -LiteralPath $stage -Destination $destination
 }
-Initialize-AIQAWorkerBrowser $destination
-$browserPath = Join-Path $destination 'browser\chrome-win64'
-$chrome = Join-Path $browserPath 'chrome.exe'
-$driver = Join-Path $destination 'browser\chromedriver-win64\chromedriver.exe'
-if ((Get-Item -LiteralPath $chrome).VersionInfo.ProductVersion -ne $manifest.chrome_version -or
-    (& $driver --version) -notmatch ('^ChromeDriver ' + [regex]::Escape($manifest.chrome_version) + ' ')) {
-    throw 'The packaged Chrome and ChromeDriver versions do not match.'
-}
-$sandbox = Start-Process -FilePath (Join-Path $browserPath 'setup.exe') -ArgumentList ('"--configure-browser-in-directory=' + $browserPath + '"') -WindowStyle Hidden -Wait -PassThru
-if ($sandbox.ExitCode -notin @(0, 78)) { throw 'Could not prepare the packaged Chrome sandbox.' }
-
 $startScript = Join-Path $destination 'Start-AIQAWorker.ps1'
 $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $pendingConfig = $null
 try {
-    $inputSecret = Read-Host 'Paste Worker setup from AIQA Environment Setup' -AsSecureString
-    $address = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($inputSecret)
-    try { $pairing = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($address) | ConvertFrom-Json }
-    catch { throw 'Use Copy worker setup in the AIQA portal and paste the complete value.' }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($address); $inputSecret.Dispose() }
-    if ($pairing.project_id -notmatch '^[A-Za-z0-9_-]{1,80}$' -or
-        $pairing.environment_id -notmatch '^[A-Za-z0-9_-]{1,80}$' -or
-        $pairing.token -notmatch '^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$') {
-        throw 'The AIQA Worker setup is invalid.'
-    }
-    $apiUrl = Get-AIQAWorkerEndpoint $pairing.api_url
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $binding = [Text.Encoding]::UTF8.GetBytes("$apiUrl|$($pairing.project_id)|$($pairing.environment_id)")
