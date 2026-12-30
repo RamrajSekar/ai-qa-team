@@ -615,6 +615,7 @@ def main():
     step_reasons = {}
     snapshot = None
     cleanup = False
+    diagnostic = None
     try:
         raw = sys.stdin.buffer.readline(60001)
         if len(raw) > 60000:
@@ -634,12 +635,17 @@ def main():
                 proxy.allowed_host = payload["host"]
                 threading.Thread(target=proxy.serve_forever, daemon=True).start()
                 try:
+                    diagnostic = "tunnel_start"
                     with BrowserStackTunnel(provider["tunnel_binary"], provider["access_key"],
                                             proxy.server_address[1], Path(workspace)) as tunnel_id:
+                        diagnostic = "browser_session"
                         browser = ProjectHostedChrome(provider, tunnel_id, proxy)
                         try:
                             browser.open()
+                            diagnostic = "browser_steps"
                             execute(browser, payload, outcomes, step_reasons)
+                            if any(outcome != "not_run" for outcome in outcomes.values()):
+                                diagnostic = None
                             if monotonic() - started < SNAPSHOT_START_LIMIT_SECONDS:
                                 snapshot = failure_snapshot(browser, payload, outcomes, step_reasons)
                         finally:
@@ -678,7 +684,8 @@ def main():
             if outcome == "not_run":
                 outcomes[identity] = "needs_review"
                 break
-    emit({"event": "result", "checks": outcomes, "cleanup": cleanup, "step_reasons": step_reasons, "snapshot": snapshot})
+    emit({"event": "result", "checks": outcomes, "cleanup": cleanup, "step_reasons": step_reasons,
+          "snapshot": snapshot, "diagnostic": diagnostic})
 
 
 if __name__ == "__main__":

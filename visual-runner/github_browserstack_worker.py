@@ -119,6 +119,9 @@ class Worker:
                     continue
                 if event["event"] != "result" or await browser.wait():
                     raise RuntimeError("Browser output was not confirmed")
+                diagnostic = event.get("diagnostic")
+                if diagnostic in ("tunnel_start", "browser_session", "browser_steps"):
+                    print(f"BrowserStack did not complete stage: {diagnostic}.", flush=True)
                 result = {key: event[key] for key in ("checks", "step_reasons", "cleanup")}
                 snapshot = event.get("snapshot")
                 if (capture and isinstance(snapshot, dict) and isinstance(snapshot.get("step"), str)

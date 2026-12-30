@@ -1,6 +1,8 @@
 """Credential-free route qualification on a dedicated Windows test worker."""
 import os
+import json
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -11,6 +13,28 @@ from project_browser import ProjectHostedChrome
 
 
 BLOCKED_HOST = "example.com"
+
+
+def probe_worker_environment(binary, credentials):
+    payload = {"operation": "project-browser-v1", "host": HOST, "url": LOGIN, "browser": "browserstack",
+               "provider": {**credentials, "tunnel_binary": binary}, "plan": {
+                   "steps": [{"action": {"kind": "open"}, "check": {"kind": "login_form"}}], "assertions": []}}
+    baseline = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE"}
+    windows_runtime = {"PATH", "COMSPEC", "PROGRAMDATA", "ALLUSERSPROFILE", "HOMEDRIVE", "HOMEPATH",
+                       "PROGRAMFILES", "PROGRAMFILES(X86)"}
+    for label, allowed in (("baseline", baseline), ("Windows runtime", baseline | windows_runtime)):
+        result = subprocess.run([sys.executable, "-E", "-s", str(Path(__file__).with_name("project_browser.py"))],
+                                input=json.dumps(payload) + "\n", encoding="utf-8", stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=100,
+                                env={key: value for key, value in os.environ.items() if key.upper() in allowed})
+        records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        report = next((event for event in records if event.get("event") == "result"), {})
+        stage = report.get("diagnostic")
+        if stage not in ("tunnel_start", "browser_session", "browser_steps"):
+            stage = "none"
+        passed = report.get("checks", {}).get("step:0") == "passed"
+        print(f"Worker environment {label}: login form passed={passed}, startup stage={stage}, "
+              f"cleanup confirmed={report.get('cleanup') is True}.", flush=True)
 
 
 class QualificationProxy(OrangeHRMProxy):
@@ -61,6 +85,7 @@ def main():
     if not all(credentials.values()):
         raise SystemExit("BrowserStack probe credentials are missing.")
     try:
+        probe_worker_environment(sys.argv[1], credentials)
         if qualify(sys.argv[1], credentials):
             return
     except Exception:
